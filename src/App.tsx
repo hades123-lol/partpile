@@ -10,10 +10,10 @@ const pendingInvite = new URLSearchParams(location.search).get('join') ?? ''
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(auth ? undefined : null)
   useEffect(() => auth ? onAuthStateChanged(auth, setUser) : undefined, [])
-  if (!auth) return <main className="login">
+  if (!auth) return <main className="login glass">
     <Logo /><h1>Set up Partpile</h1><p>Connect Firebase to enable sign-in and shared research projects.</p>
   </main>
-  if (user === undefined) return <main className="login"><Logo /><p role="status">Opening Partpile…</p></main>
+  if (user === undefined) return <main className="login glass"><Logo /><p role="status">Opening Partpile…</p></main>
   if (!user) return <SignIn />
   return <Workspace key={user.uid} user={user} />
 }
@@ -37,7 +37,7 @@ function SignIn() {
     }
   }
 
-  return <main className="login">
+  return <main className="login glass">
     <Logo />
     <h1>Sign in</h1>
     <p>{pendingInvite ? 'Sign in to accept your group’s invitation.' : 'Assign research parts, share drafts, and review them together.'}</p>
@@ -81,7 +81,7 @@ function Workspace({ user }: { user: User }) {
   }
 
   return <>
-    <header className="app-header">
+    <header className="app-header glass">
       <Logo />
       <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
       {profile && <div className="account-menu">
@@ -90,7 +90,7 @@ function Workspace({ user }: { user: User }) {
       </div>}
     </header>
     <div className="workspace">
-      <aside className="sidebar" aria-label="Projects">
+      <aside className="sidebar glass" aria-label="Projects">
         <div className="sidebar-head"><h2>Projects</h2><button className="icon-button" aria-label="New project" onClick={() => setModal('new')}><Plus size={18} /></button></div>
         <nav aria-label="Your projects">
           {ids?.map(id => projects[id] && <button key={id} className="project-tab" aria-current={active === id ? 'page' : undefined}
@@ -102,7 +102,7 @@ function Workspace({ user }: { user: User }) {
         {message && <p className="error" role="alert">{message}</p>}
         {project ? <ProjectBoard key={project.id} project={project} uid={user.uid} /> :
           active || !ids ? !message && <p role="status">Loading projects…</p> :
-            <section className="empty projects-empty">
+            <section className="empty projects-empty glass">
               <FolderPlus size={29} aria-hidden="true" />
               <h1>Start a research project</h1>
               <p>Create a project to assign parts and collect drafts, or join your group with an invite.</p>

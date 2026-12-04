@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Users } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, UserRound, Users } from 'lucide-react'
 import {
   getRevision, reviewPart, savePart, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
   type Member, type Part, type Project, type Revision, type Status,
@@ -12,15 +12,20 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
   const [members, setMembers] = useState<Member[]>([])
   const [parts, setParts] = useState<Part[]>()
   const [selected, setSelected] = useState('')
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
   const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | null>(null)
   const [message, setMessage] = useState('')
   const [exporting, setExporting] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLElement>(null)
   const owner = project.ownerId === uid
   const approved = parts?.filter(part => part.status === 'Approved') ?? []
-  const shown = parts?.filter(part => filter === 'all' || part.status === filter)
-  const active = shown?.find(part => part.id === selected) ?? shown?.[0]
+  const shown = parts?.filter(part => (!mineOnly || part.assignee === uid) && (filter === 'all' || part.status === filter))
+  const selectedPart = shown?.find(part => part.id === selected)
+  const active = selectedPart ?? shown?.[0]
+  const showingDetail = detailOpen && Boolean(selectedPart)
 
   useEffect(() => {
     const fail = (error: Error) => setMessage(errorMessage(error))
@@ -28,6 +33,26 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
     const stopParts = watchParts(project.id, setParts, fail)
     return () => { stopMembers(); stopParts() }
   }, [project.id])
+
+  function openPart(id: string) {
+    setSelected(id)
+    setDetailOpen(true)
+    if (matchMedia('(max-width: 1024px)').matches) {
+      requestAnimationFrame(() => {
+        detail.current?.focus({ preventScroll: true })
+        detail.current?.scrollIntoView({ block: 'start' })
+      })
+    }
+  }
+
+  function backToParts() {
+    setDetailOpen(false)
+    requestAnimationFrame(() => {
+      const row = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"].part-row')
+      row?.focus({ preventScroll: true })
+      list.current?.scrollIntoView({ block: 'start' })
+    })
+  }
 
   async function exportApproved() {
     setExporting(true)
@@ -47,49 +72,63 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
     finally { setExporting(false) }
   }
 
-  return <>
-    <header className="project-head">
-      <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
-      <div className="button-row">
-        <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members</button>
-        {owner && <>
-          <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>
-          <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>
-        </>}
-      </div>
-    </header>
-    {parts && <div className="progress-row">
-      <progress max={parts.length || 1} value={approved.length} aria-label="Approved research parts" />
-      <span>{approved.length} of {parts.length} parts approved</span>
-    </div>}
+  return <div className="project-view" data-part-open={showingDetail}>
+    <div className="project-overview glass">
+      <header className="project-head">
+        <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
+        <div className="button-row">
+          <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
+          {owner && <>
+            <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>
+            <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>
+          </>}
+        </div>
+      </header>
+      {parts && parts.length > 0 && <div className="progress-row">
+        <span>{approved.length} of {parts.length} parts approved</span>
+        <progress max={parts.length} value={approved.length} aria-label="Approved research parts" />
+      </div>}
+    </div>
     {message && <p className="error" role="alert">{message}</p>}
     <div className="board" data-detail={Boolean(active)}>
-      <section className="parts" aria-label="Research parts">
+      <section className="parts glass" aria-label="Research parts" ref={list}>
         <header className="parts-head">
           <h2>Research parts</h2>
-          <select aria-label="Filter by status" value={filter} onChange={event => setFilter(event.target.value as Status | 'all')}>
+        </header>
+        <div className="parts-controls">
+          <div className="segment" role="group" aria-label="Filter by assignment">
+            <button aria-pressed={!mineOnly} onClick={() => { setMineOnly(false); setDetailOpen(false) }}>All parts</button>
+            <button aria-pressed={mineOnly} onClick={() => { setMineOnly(true); setDetailOpen(false) }}>My parts</button>
+          </div>
+          <select aria-label="Filter by status" value={filter} onChange={event => { setFilter(event.target.value as Status | 'all'); setDetailOpen(false) }}>
             <option value="all">All statuses</option>{statuses.map(status => <option key={status}>{status}</option>)}
           </select>
-        </header>
+        </div>
         {!shown ? !message && <p role="status">Loading research parts…</p> : !shown.length ?
-          <div className="empty">{filter === 'all' ? 'No parts yet. Parts will appear here when the project owner adds them.' : 'No parts match this status.'}</div> :
+          <div className="empty">
+            {filter !== 'all' ? 'No parts match this status.' : mineOnly ? 'No parts are assigned to you yet.' :
+              owner ? 'Add the first research part to start assigning work.' : 'Parts will appear here when the project owner adds them.'}
+          </div> :
           <div className="part-list">
             <div className="part-list-head" aria-hidden="true"><span>Part</span><span>Assigned to</span><span>Status</span></div>
-            <ul>{shown.map(part => <li key={part.id}>
-              <button className="part-row" aria-pressed={active?.id === part.id} onClick={() => {
-                setSelected(part.id)
-                if (matchMedia('(max-width: 900px)').matches) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: 'start' }))
-              }}>
-                <span className="part-name"><FileText size={19} aria-hidden="true" /> <strong>{part.title}</strong></span>
-                <span className="assignee">{members.find(person => person.id === part.assignee)?.name || 'Unassigned'}</span>
-                <StatusBadge status={part.status} />
-                <ChevronRight size={16} aria-hidden="true" />
-              </button>
-            </li>)}</ul>
+            <ul>{shown.map(part => {
+              const assignee = members.find(person => person.id === part.assignee)?.name
+              return <li key={part.id}>
+                <button className="part-row" aria-pressed={active?.id === part.id} onClick={() => openPart(part.id)}>
+                  <span className="part-name"><FileText size={18} aria-hidden="true" /> <strong>{part.title}</strong></span>
+                  <span className="assignee">{assignee && <span className="initial" aria-hidden="true">{assignee.slice(0, 1).toUpperCase()}</span>}{assignee || 'Unassigned'}</span>
+                  <StatusBadge status={part.status} />
+                  <ChevronRight size={16} aria-hidden="true" />
+                </button>
+              </li>
+            })}</ul>
           </div>}
         {!!approved.length && <button className="button secondary export" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> {exporting ? 'Preparing drafts…' : 'Export approved parts'}</button>}
       </section>
-      {active && <div className="detail-slot" ref={detail}><PartDetail key={active.id} project={project.id} part={active} uid={uid} owner={owner} members={members} onEdit={() => setModal('edit')} /></div>}
+      {active && <div className="detail-slot" ref={detail} tabIndex={-1} role="group" aria-label={active.title + ' details'}>
+        <button className="button secondary detail-back" onClick={backToParts}><ArrowLeft size={17} /> Back to research parts</button>
+        <PartDetail key={active.id} project={project.id} part={active} uid={uid} owner={owner} members={members} onEdit={() => setModal('edit')} />
+      </div>}
     </div>
     {modal === 'invite' && <Invite project={project} close={() => setModal(null)} />}
     {modal === 'members' && <Modal title="Project members" onClose={() => setModal(null)}>
@@ -98,7 +137,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
     {(modal === 'new' || (modal === 'edit' && active)) && <Modal title={modal === 'new' ? 'New research part' : 'Edit research part'} onClose={() => setModal(null)}>
       <PartForm project={project.id} part={modal === 'edit' ? active : undefined} members={members} close={() => setModal(null)} />
     </Modal>}
-  </>
+  </div>
 }
 
 function Invite({ project, close }: { project: Project; close: () => void }) {
@@ -158,12 +197,16 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
     finally { setBusy(false) }
   }
 
-  return <section className="part-detail" aria-label={part.title}>
+  return <section className="part-detail glass" aria-label={part.title}>
     <header className="detail-head"><h2>{part.title}</h2>{owner && <button className="icon-button" onClick={onEdit} aria-label="Edit part"><Pencil size={17} /></button>}</header>
-    <p className="detail-meta">{assignee ? <>Assigned to <strong>{assignee}</strong></> : 'Unassigned'}{date && <span>Due {date}</span>}</p>
+    <div className="detail-meta">
+      <span><UserRound size={16} aria-hidden="true" /> {assignee ? <>Assigned to <strong>{assignee}</strong></> : 'Unassigned'}</span>
+      {date && <span><CalendarDays size={16} aria-hidden="true" /> Due {date}</span>}
+      <StatusBadge status={part.status} />
+    </div>
     {part.instructions && <div className="instructions"><h3>Instructions</h3><p>{part.instructions}</p></div>}
-    <div>
-      <h3>Draft {latest && <span className="version">Version {latest.version}</span>}</h3>
+    <div className="draft-panel">
+      <div className="draft-heading"><h3>Draft</h3>{latest && <span className="version">Version {latest.version}</span>}</div>
       {latest ? <Draft version={latest} /> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
     </div>
     {part.feedback && <div className="feedback"><h3>Review feedback</h3><p>{part.feedback}</p></div>}
@@ -181,7 +224,7 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
           setReviewedDraft(part.latest)
           setMode('revision')
         }}>Request revision</button>
-        <button className="button primary" disabled={busy || !latest} onClick={() => void act(() => reviewPart(project, part.id, part.latest, 'Approved', ''))}>Approve</button>
+        <button className="button primary" disabled={busy || !latest} onClick={() => void act(() => reviewPart(project, part.id, part.latest, 'Approved', ''))}><Check size={17} /> Approve</button>
       </>}
     </div>
     {mode === 'submit' && <Modal title="Submit draft" onClose={() => setMode(null)}>
