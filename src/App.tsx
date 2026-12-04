@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
-import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Plus } from 'lucide-react'
+import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, X } from 'lucide-react'
 import { auth, createProject, joinProject, watchProject, watchProjects, type Project } from './data'
 import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
 import { ProjectBoard } from './ProjectBoard'
@@ -62,6 +62,9 @@ function Workspace({ user }: { user: User }) {
   const [message, setMessage] = useState('')
   const [modal, setModal] = useState<'new' | 'join' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
   const [profile, setProfile] = useState(false)
+  const [navigatorOpen, setNavigatorOpen] = useState(false)
+  const navigator = useRef<HTMLDialogElement>(null)
+  const projectMenu = useRef<HTMLButtonElement>(null)
   const active = selected || ids?.[0] || ''
   const project = projects[active]
 
@@ -82,7 +85,16 @@ function Workspace({ user }: { user: User }) {
 
   return <>
     <header className="app-header glass">
-      <Logo />
+      <div className="header-start">
+        <button ref={projectMenu} className="icon-button navigator-toggle" type="button" aria-label="Open project navigation"
+          aria-haspopup="dialog" aria-controls="project-navigator" aria-expanded={navigatorOpen}
+          onClick={() => {
+            setProfile(false)
+            navigator.current?.showModal()
+            setNavigatorOpen(true)
+          }}><Menu size={21} aria-hidden="true" /></button>
+        <Logo />
+      </div>
       <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
       {profile && <div className="account-menu">
         <span>{user.displayName || user.email}</span>
@@ -90,18 +102,6 @@ function Workspace({ user }: { user: User }) {
       </div>}
     </header>
     <div className="workspace">
-      <aside className="sidebar glass" aria-label="Projects">
-        <div className="sidebar-head"><h2>Projects</h2><button className="icon-button" aria-label="New project" onClick={() => setModal('new')}><Plus size={18} /></button></div>
-        <nav className="project-nav" aria-label="Your projects">
-          <ul className="project-branches" role="list">
-            {ids?.map(id => projects[id] && <li key={id} className={active === id ? 'active-branch' : undefined}>
-              <button className="project-tab" aria-current={active === id ? 'page' : undefined}
-                onClick={() => setSelected(id)}><FileText size={17} aria-hidden="true" /> <span>{projects[id].title}</span></button>
-            </li>)}
-          </ul>
-        </nav>
-        <button className="side-join" onClick={() => setModal('join')}><Link2 size={17} /> Join project</button>
-      </aside>
       <main className="main">
         {message && <p className="error" role="alert">{message}</p>}
         {project ? <ProjectBoard key={project.id} project={project} uid={user.uid} /> :
@@ -117,6 +117,38 @@ function Workspace({ user }: { user: User }) {
             </section>}
       </main>
     </div>
+    <dialog id="project-navigator" className="project-drawer" aria-labelledby="project-navigator-title" ref={navigator}
+      onClose={() => setNavigatorOpen(false)}
+      onClick={event => { if (event.target === event.currentTarget) navigator.current?.close() }}>
+      <div className="drawer-content">
+        <header className="drawer-head">
+          <h2 id="project-navigator-title">Projects</h2>
+          <button className="icon-button" type="button" aria-label="Close project navigation" onClick={() => navigator.current?.close()}>
+            <X size={19} aria-hidden="true" />
+          </button>
+        </header>
+        <nav className="project-nav" aria-label="Your projects">
+          <ul className="project-list" role="list">
+            {ids?.map(id => projects[id] && <li key={id}>
+              <button className="project-tab" aria-current={active === id ? 'page' : undefined}
+                onClick={() => {
+                  setSelected(id)
+                  navigator.current?.close()
+                  projectMenu.current?.focus({ preventScroll: true })
+                }}><FileText size={17} aria-hidden="true" /> <span>{projects[id].title}</span></button>
+            </li>)}
+          </ul>
+        </nav>
+        <div className="drawer-actions">
+          <button className="button primary" type="button" onClick={() => { navigator.current?.close(); setModal('new') }}>
+            <Plus size={17} aria-hidden="true" /> New project
+          </button>
+          <button className="button secondary" type="button" onClick={() => { navigator.current?.close(); setModal('join') }}>
+            <Link2 size={17} aria-hidden="true" /> Join project
+          </button>
+        </div>
+      </div>
+    </dialog>
     {modal && <Modal title={modal === 'new' ? 'New project' : 'Join a project'} onClose={closeProjectModal}>
       <ActionForm label={modal === 'new' ? 'Create project' : 'Join project'} run={async data => {
         const name = required(data, 'member', 'your display name')
