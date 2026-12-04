@@ -92,9 +92,13 @@ function Workspace({ user }: { user: User }) {
     <div className="workspace">
       <aside className="sidebar glass" aria-label="Projects">
         <div className="sidebar-head"><h2>Projects</h2><button className="icon-button" aria-label="New project" onClick={() => setModal('new')}><Plus size={18} /></button></div>
-        <nav aria-label="Your projects">
-          {ids?.map(id => projects[id] && <button key={id} className="project-tab" aria-current={active === id ? 'page' : undefined}
-            onClick={() => setSelected(id)}><FileText size={17} /> <span>{projects[id].title}</span></button>)}
+        <nav className="project-nav" aria-label="Your projects">
+          <ul className="project-branches" role="list">
+            {ids?.map(id => projects[id] && <li key={id} className={active === id ? 'active-branch' : undefined}>
+              <button className="project-tab" aria-current={active === id ? 'page' : undefined}
+                onClick={() => setSelected(id)}><FileText size={17} aria-hidden="true" /> <span>{projects[id].title}</span></button>
+            </li>)}
+          </ul>
         </nav>
         <button className="side-join" onClick={() => setModal('join')}><Link2 size={17} /> Join project</button>
       </aside>
