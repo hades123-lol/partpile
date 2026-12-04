@@ -5,8 +5,25 @@ import {
   type Member, type Part, type Project, type Revision, type Status,
 } from './data'
 import { ActionForm, errorMessage, Modal, required, safeDraftLink, StatusBadge, value } from './ui'
+import { PartOrder, PdfInput, PdfPreview, ProjectMembers, selectedPdf, SharedSources, VersionCompare } from './ResearchTools'
+import type { PdfAttachment } from './data'
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const isoDay = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n, i) => i === 0 ? n : String(n).padStart(2, '0')).join('-')
+
+function deadlineGroups(parts: Part[]) {
+  const today = new Date()
+  const todayKey = isoDay(today)
+  const week = isoDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7))
+  const due = parts.filter(part => part.due && part.status !== 'Approved' && part.status !== 'Submitted')
+    .sort((a, b) => a.due.localeCompare(b.due))
+  return [
+    { title: 'Overdue', entries: due.filter(part => part.due < todayKey) },
+    { title: 'Due soon', entries: due.filter(part => part.due >= todayKey && part.due <= week) },
+    { title: 'Waiting for review', entries: parts.filter(part => part.status === 'Submitted') },
+    { title: 'Later', entries: due.filter(part => part.due > week) },
+  ]
+}
 
 export function ProjectBoard({ project, uid }: { project: Project; uid: string }) {
   const [members, setMembers] = useState<Member[]>([])
@@ -15,14 +32,19 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
   const [detailOpen, setDetailOpen] = useState(false)
   const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
-  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | null>(null)
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | null>(null)
   const [message, setMessage] = useState('')
   const [exporting, setExporting] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLElement>(null)
   const owner = project.ownerId === uid
-  const approved = parts?.filter(part => part.status === 'Approved') ?? []
-  const shown = parts?.filter(part => (!mineOnly || part.assignee === uid) && (filter === 'all' || part.status === filter))
+  const leader = owner || project.coLeader === uid
+  const rank = new Map(project.partOrder?.map((id, index) => [id, index]))
+  const ordered = parts?.slice().sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
+  const approved = ordered?.filter(part => part.status === 'Approved') ?? []
+  const deadlines = deadlineGroups(ordered ?? [])
+  const attention = deadlines.slice(0, 3).filter(group => group.entries.length)
+  const shown = ordered?.filter(part => (!mineOnly || part.assignee === uid) && (filter === 'all' || part.status === filter))
   const selectedPart = shown?.find(part => part.id === selected)
   const active = selectedPart ?? shown?.[0]
   const showingDetail = detailOpen && Boolean(selectedPart)
@@ -58,14 +80,14 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
     setExporting(true)
     setMessage('')
     try {
-      const drafts = await Promise.all(approved.map(async part => {
-        const draft = await getRevision(project.id, part)
-        return [part.title, draft.text, safeDraftLink(draft.link)].filter(Boolean).join('\n')
-      }))
-      const url = URL.createObjectURL(new Blob([[project.title, ...drafts].join('\n\n')], { type: 'text/plain;charset=utf-8' }))
+      const [{ exportWord }, chapters] = await Promise.all([
+        import('./wordExport'),
+        Promise.all(approved.map(async part => ({ name: part.title, draft: await getRevision(project.id, part) }))),
+      ])
+      const url = URL.createObjectURL(await exportWord(project.title, chapters))
       const link = document.createElement('a')
       link.href = url
-      link.download = 'partpile-approved-drafts.txt'
+      link.download = 'partpile-approved-drafts.docx'
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (error) { setMessage(errorMessage(error)) }
@@ -77,16 +99,20 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       <header className="project-head">
         <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
         <div className="button-row">
+          <button className="button secondary" onClick={() => setModal('deadlines')}><CalendarDays size={17} /> Deadlines</button>
+          <button className="button secondary" onClick={() => setModal('sources')}><FileText size={17} /> Sources</button>
           <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
-          {owner && <>
-            <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>
-            <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>
-          </>}
+          {owner && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
+          {leader && <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>}
         </div>
       </header>
       {parts && parts.length > 0 && <div className="progress-row">
         <span>{approved.length} of {parts.length} parts approved</span>
         <progress max={parts.length} value={approved.length} aria-label="Approved research parts" />
+      </div>}
+      {attention.length > 0 && <div className="deadline-glance">
+        {attention.map(({ title, entries }) => <button key={title} className="button secondary"
+          onClick={() => setModal('deadlines')}>{entries.length} {title.toLowerCase()}</button>)}
       </div>}
     </div>
     {message && <p className="error" role="alert">{message}</p>}
@@ -94,6 +120,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       <section className="parts glass" aria-label="Research parts" ref={list}>
         <header className="parts-head">
           <h2>Research parts</h2>
+          {leader && ordered && ordered.length > 1 && <button className="button secondary" onClick={() => setModal('order')}>Reorder</button>}
         </header>
         <div className="parts-controls">
           <div className="segment" role="group" aria-label="Filter by assignment">
@@ -123,21 +150,47 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
               </li>
             })}</ul>
           </div>}
-        {!!approved.length && <button className="button secondary export" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> {exporting ? 'Preparing drafts…' : 'Export approved parts'}</button>}
+        {!!approved.length && <button className="button secondary export" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> {exporting ? 'Preparing Word file…' : 'Export approved parts to Word'}</button>}
       </section>
       {active && <div className="detail-slot" ref={detail} tabIndex={-1} role="group" aria-label={active.title + ' details'}>
         <button className="button secondary detail-back" onClick={backToParts}><ArrowLeft size={17} /> Back to research parts</button>
-        <PartDetail key={active.id} project={project.id} part={active} uid={uid} owner={owner} members={members} onEdit={() => setModal('edit')} />
+        <PartDetail key={active.id} project={project.id} part={active} uid={uid} leader={leader} members={members} onEdit={() => setModal('edit')} />
       </div>}
     </div>
     {modal === 'invite' && <Invite project={project} close={() => setModal(null)} />}
-    {modal === 'members' && <Modal title="Project members" onClose={() => setModal(null)}>
-      <ul className="members">{members.map(member => <li key={member.id}>{member.name}{member.id === project.ownerId && <span>Owner</span>}</li>)}</ul>
-    </Modal>}
+    {modal === 'members' && <ProjectMembers project={project} members={members} owner={owner} close={() => setModal(null)} />}
+    {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} close={() => setModal(null)} />}
+    {modal === 'order' && ordered && <PartOrder key={(project.partOrder ?? []).join(',')} project={project} parts={ordered} close={() => setModal(null)} />}
+    {modal === 'deadlines' && <Deadlines groups={deadlines} close={() => setModal(null)} open={id => {
+      setModal(null)
+      setFilter('all')
+      setMineOnly(false)
+      openPart(id)
+    }} />}
     {(modal === 'new' || (modal === 'edit' && active)) && <Modal title={modal === 'new' ? 'New research part' : 'Edit research part'} onClose={() => setModal(null)}>
       <PartForm project={project.id} part={modal === 'edit' ? active : undefined} members={members} close={() => setModal(null)} />
     </Modal>}
   </div>
+}
+
+function Deadlines({ groups, open, close }: { groups: ReturnType<typeof deadlineGroups>; open: (id: string) => void; close: () => void }) {
+  return <Modal title="Project deadlines" onClose={close}>
+    <div className="modal-content deadlines">
+      {groups.map(({ title, entries }) => <section key={title}>
+        <h3>{title} <span className="tool-hint">({entries.length})</span></h3>
+        {entries.length ? <ul>{entries.map(part => <li key={part.id}>
+          <button className="project-tab" onClick={() => open(part.id)}><span>{part.title}</span>
+            {part.due && <time dateTime={part.due}>{formatDue(part.due)}</time>}
+          </button>
+        </li>)}</ul> : <p className="tool-hint">No parts.</p>}
+      </section>)}
+    </div>
+  </Modal>
+}
+
+function formatDue(value: string) {
+  const deadline = new Date(value)
+  return Number.isNaN(deadline.getTime()) ? '' : dateFormat.format(deadline)
 }
 
 function Invite({ project, close }: { project: Project; close: () => void }) {
@@ -174,19 +227,24 @@ function PartForm({ project, part, members, close }: { project: string; part?: P
   </ActionForm>
 }
 
-function PartDetail({ project, part, uid, owner, members, onEdit }: {
-  project: string; part: Part; uid: string; owner: boolean; members: Member[]; onEdit: () => void;
+function PartDetail({ project, part, uid, leader, members, onEdit }: {
+  project: string; part: Part; uid: string; leader: boolean; members: Member[]; onEdit: () => void;
 }) {
   const [versions, setVersions] = useState<Revision[]>([])
   const [mode, setMode] = useState<'submit' | 'revision' | null>(null)
   const [reviewedDraft, setReviewedDraft] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pdf, setPdf] = useState<PdfAttachment>()
+  const [compareVersion, setCompareVersion] = useState('')
   const latest = versions.find(version => version.id === part.latest)
+  const comparison = versions.find(version => version.id === compareVersion && version.id !== part.latest)
   const mine = part.assignee === uid
-  const deadline = new Date(part.due)
-  const date = Number.isNaN(deadline.getTime()) ? '' : dateFormat.format(deadline)
+  const date = formatDue(part.due)
   const assignee = members.find(member => member.id === part.assignee)?.name
+  function viewPdf(version: Revision) {
+    if (version.pdf) setPdf({ ...version.pdf, part: part.id, revision: version.id })
+  }
 
   useEffect(() => watchRevisions(project, part.id, setVersions, error => setMessage(errorMessage(error))), [project, part.id])
   async function act(action: () => Promise<void>) {
@@ -198,7 +256,7 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
   }
 
   return <section className="part-detail glass" aria-label={part.title}>
-    <header className="detail-head"><h2>{part.title}</h2>{owner && <button className="icon-button" onClick={onEdit} aria-label="Edit part"><Pencil size={17} /></button>}</header>
+    <header className="detail-head"><h2>{part.title}</h2>{leader && <button className="icon-button" onClick={onEdit} aria-label="Edit part"><Pencil size={17} /></button>}</header>
     <div className="detail-meta">
       <span><UserRound size={16} aria-hidden="true" /> {assignee ? <>Assigned to <strong>{assignee}</strong></> : 'Unassigned'}</span>
       {date && <span><CalendarDays size={16} aria-hidden="true" /> Due {date}</span>}
@@ -207,19 +265,20 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
     {part.instructions && <div className="instructions"><h3>Instructions</h3><p>{part.instructions}</p></div>}
     <div className="draft-panel">
       <div className="draft-heading"><h3>Draft</h3>{latest && <span className="version">Version {latest.version}</span>}</div>
-      {latest ? <Draft version={latest} /> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
+      {latest ? <Draft version={latest} viewPdf={viewPdf} /> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
     </div>
     {part.feedback && <div className="feedback"><h3>Review feedback</h3><p>{part.feedback}</p></div>}
     {versions.length > 1 && <details className="history"><summary>Previous versions ({versions.length - 1})</summary>
       {versions.filter(version => version.id !== part.latest).map(version => <div key={version.id}>
-        <h3>Version {version.version}</h3><Draft version={version} />
+        <h3>Version {version.version}</h3><Draft version={version} viewPdf={viewPdf} />
+        <button className="button secondary" onClick={() => setCompareVersion(version.id)}>Compare with latest</button>
       </div>)}
     </details>}
     {message && <p className="error" role="alert">{message}</p>}
     <div className="button-row detail-actions">
       {mine && part.status === 'To do' && <button className="button secondary" disabled={busy} onClick={() => void act(() => startPart(project, part.id))}>Mark in progress</button>}
       {mine && part.status !== 'Approved' && <button className="button primary" disabled={busy} onClick={() => setMode('submit')}>{part.latest ? 'Submit new version' : 'Submit draft'}</button>}
-      {owner && part.status === 'Submitted' && <>
+      {leader && part.status === 'Submitted' && <>
         <button className="button secondary" disabled={busy || !latest} onClick={() => {
           setReviewedDraft(part.latest)
           setMode('revision')
@@ -233,12 +292,14 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
         const entered = value(data, 'link')
         const link = entered ? safeDraftLink(entered) : ''
         if (entered && !link) throw new Error('Use an HTTPS link to your draft.')
-        if (!text && !link) throw new Error('Enter your draft text or add a link.')
-        await submitPart(project, part.id, uid, text, link)
+        const file = selectedPdf(data)
+        if (!text && !link && !file) throw new Error('Enter draft text, add a link, or attach a PDF.')
+        await submitPart(project, part.id, uid, text, link, file)
         setMode(null)
       }}>
         <label>Draft text<textarea name="text" rows={7} maxLength={20000} defaultValue={latest?.text} /></label>
         <label>Google Docs or other HTTPS link<input name="link" type="url" maxLength={2000} defaultValue={latest?.link} placeholder="https://docs.google.com/…" /></label>
+        <PdfInput />
       </ActionForm>
     </Modal>}
     {mode === 'revision' && <Modal title="Request revision" onClose={() => setMode(null)}>
@@ -247,13 +308,18 @@ function PartDetail({ project, part, uid, owner, members, onEdit }: {
         setMode(null)
       }}><label>What should change?<textarea name="feedback" rows={5} maxLength={2000} required /></label></ActionForm>
     </Modal>}
+    {pdf && <PdfPreview project={project} file={pdf} close={() => setPdf(undefined)} />}
+    {latest && comparison && <Modal title="Compare versions" onClose={() => setCompareVersion('')} wide>
+      <div className="modal-content"><VersionCompare key={comparison.id + latest.id} current={latest} previous={comparison} /></div>
+    </Modal>}
   </section>
 }
 
-function Draft({ version }: { version: Revision }) {
+function Draft({ version, viewPdf }: { version: Revision; viewPdf: (version: Revision) => void }) {
   const link = safeDraftLink(version.link)
   return <div className="draft">
     {version.text && <p>{version.text}</p>}
     {link && <a href={link} target="_blank" rel="noreferrer">Open draft link <ExternalLink size={14} /></a>}
+    {version.pdf && <button className="button secondary draft-pdf" onClick={() => viewPdf(version)}><FileText size={16} /> View PDF <span>{version.pdf.name}</span></button>}
   </div>
 }

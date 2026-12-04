@@ -1,6 +1,6 @@
 # Partpile
 
-A shared workspace for school research projects. Group owners assign sections and due dates. Groupmates submit text or an HTTPS document link from their own devices. Owners can request changes, approve revisions, and export approved sections in the order the parts were created.
+A shared workspace for school research projects. Start with a blank board or the research-paper template. Owners and co-leaders can assign sections, set deadlines, request changes, and approve drafts. Groupmates can share sources and submit text, an HTTPS link, or a PDF. The Word export follows the saved section order and includes PDF filenames as references.
 
 ## Local development
 
@@ -17,9 +17,9 @@ Set `VITE_USE_FIREBASE_EMULATOR=true` in `.env.local`. Emulator mode is restrict
 ## Production
 
 1. Create a Firebase Spark project and register a web app. Use the project's web config for the four `VITE_FIREBASE_*` variables. Keep service-account credentials out of the frontend.
-2. Enable Google under Authentication → Sign-in method and select a support email. Create a Cloud Firestore Standard database and deploy the rules with `npx firebase-tools deploy --project YOUR_PROJECT_ID --only firestore:rules`.
+2. Enable Google under Authentication → Sign-in method and select a support email. Create a Cloud Firestore Standard database and deploy the rules and index configuration with `npx firebase-tools deploy --project YOUR_PROJECT_ID --only firestore:rules,firestore:indexes`.
 3. Deploy the Vite app to Vercel, with the same four environment variables set for Production. Run `npm run build` and publish `dist`. Add the final Vercel hostname to Firebase Authentication's authorized domains before testing Google sign-in.
 
-Pushes to `main` in the connected GitHub repository deploy the frontend to [Partpile](https://partpile.vercel.app/). Firestore rule changes still deploy through the Firebase CLI.
+Pushes to `main` in the connected GitHub repository deploy the frontend to [Partpile](https://partpile.vercel.app/). Firestore rule and index changes deploy through the Firebase CLI.
 
-Invites are private links that grant project access to signed-in recipients. Draft links retain the permissions set by their document provider. Direct file uploads are outside this release.
+Invites are private links that grant project access to signed-in recipients. External links retain the permissions set by their document provider. Project members can view and download attached PDFs. Each PDF can be up to 5 MiB and uses the project's Firestore storage and transfer quotas.

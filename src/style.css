@@ -202,6 +202,29 @@ textarea { resize: vertical; }
 .members li { display: flex; justify-content: space-between; gap: 12px; padding-block: 9px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .members span { color: var(--muted); font-size: .8rem; }
 .error { padding: 8px 10px; border-radius: 8px; font-size: .85rem; overflow-wrap: anywhere; background: #ffe8e6; color: #83292e; }
+.wide-modal { width: min(760px, calc(100% - 24px)); }
+.tool-hint { color: var(--muted); font-size: .83rem; }
+.reorder-list, .deadlines ul { margin: 0; padding: 0; list-style: none; }
+.reorder-list li { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.reorder-list li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.deadline-glance { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+.deadline-glance .button { font-size: .78rem; }
+.deadlines section + section { border-top: 1px solid var(--line); padding-top: 10px; }
+.deadlines .project-tab { justify-content: space-between; }
+.deadlines time { color: var(--muted); font-size: .77rem; flex: none; }
+.source-entry { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.source-entry p, .version-text { white-space: pre-wrap; }
+.source-entry a { text-decoration: none; }
+.version-comparison { display: grid; gap: 9px; }
+.version-text { padding: 12px; border-radius: 9px; background: #fff; overflow-wrap: anywhere; }
+.version-comparison ins { color: #145137; background: #dcf5e7; text-decoration: none; }
+.version-comparison del { color: #792d36; background: #fce6e8; }
+.draft-pdf { justify-self: start; flex-wrap: wrap; }
+.draft-pdf span { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
+.history .draft + .button { margin-top: 8px; }
+.pdf-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pdf-toolbar a { text-decoration: none; margin-left: auto; }
+.pdf-viewer canvas { display: block; max-width: 100%; height: auto; margin-inline: auto; border: 1px solid var(--line); }
 .spin { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 1024px) {

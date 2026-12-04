@@ -30,14 +30,14 @@ export function StatusBadge({ status }: { status: Status }) {
   return <span className="status" data-status={status}>{status}</span>
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const element = ref.current
     element?.showModal()
     return () => element?.close()
   }, [])
-  return <dialog aria-label={title} ref={ref} onCancel={event => { event.preventDefault(); onClose() }}>
+  return <dialog className={wide ? 'wide-modal' : undefined} aria-label={title} ref={ref} onCancel={event => { event.preventDefault(); onClose() }}>
     <header className="modal-head"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></header>
     {children}
   </dialog>

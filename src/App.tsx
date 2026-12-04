@@ -153,7 +153,7 @@ function Workspace({ user }: { user: User }) {
       <ActionForm label={modal === 'new' ? 'Create project' : 'Join project'} run={async data => {
         const name = required(data, 'member', 'your display name')
         const id = modal === 'new'
-          ? await createProject(user.uid, name, required(data, 'title', 'a project name'), value(data, 'description'))
+          ? await createProject(user.uid, name, required(data, 'title', 'a project name'), value(data, 'description'), value(data, 'template') === 'research')
           : await joinProject(user.uid, name, inviteCode(required(data, 'invite', 'an invite link or code')))
         setSelected(id)
         closeProjectModal()
@@ -161,6 +161,7 @@ function Workspace({ user }: { user: User }) {
         {modal === 'new' ? <>
           <label>Project name<input name="title" maxLength={100} required placeholder="Media habits study" /></label>
           <label>Description <small>(optional)</small><textarea name="description" rows={2} maxLength={300} /></label>
+          <label>Template<select name="template"><option value="blank">Blank project</option><option value="research">Research paper</option></select></label>
         </> : <label>Invite link or code<input name="invite" defaultValue={new URLSearchParams(location.search).get('join') ?? ''} maxLength={1000} autoCapitalize="none" required /></label>}
         <label>Your name in this project<input name="member" maxLength={60} defaultValue={user.displayName ?? ''} required /></label>
       </ActionForm>

@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app'
 import { connectAuthEmulator, getAuth } from 'firebase/auth'
 import {
-  collection, connectFirestoreEmulator, doc, getDoc, getFirestore, onSnapshot, orderBy, query,
+  Bytes, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, onSnapshot, orderBy, query,
   runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch, type DocumentData, type Timestamp,
 } from 'firebase/firestore'
 
@@ -31,19 +31,31 @@ function db() {
 export const statuses = ['To do', 'In progress', 'Submitted', 'Needs revision', 'Approved'] as const
 export type Status = typeof statuses[number]
 export type PartFields = { title: string; instructions: string; assignee: string; due: string }
-export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string }
+export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[] }
 export type Member = { id: string; name: string }
 export type Part = PartFields & {
   id: string; status: Status; latest: string; version: number; feedback: string
 }
 export type Revision = {
-  id: string; author: string; text: string; link: string; version: number; createdAt: Timestamp | null
+  id: string; author: string; text: string; link: string; version: number; createdAt: Timestamp | null; pdf?: PdfInfo
 }
+export type PdfInfo = { name: string; size: number }
+export type Source = { id: string; author: string; title: string; citation: string; notes: string; link: string; part: string; pdf?: PdfInfo }
+export const pdfLimit = 5 * 1024 * 1024
+const pdfChunkSize = 512 * 1024
+const researchTemplate = [
+  ['Introduction', 'Explain the topic, research question, and purpose of the study.'],
+  ['Review of Related Literature', 'Summarize relevant sources and identify the gap your study addresses.'],
+  ['Methodology', 'Describe the research design, participants, and data collection process.'],
+  ['Results', 'Present the findings and explain how they answer the research question.'],
+  ['References', 'List the sources cited in your paper using the required citation style.'],
+] as const
 type Fail = (error: Error) => void
 const projectRef = (id: string) => doc(db(), 'projects', id)
 const memberRef = (id: string, uid: string) => doc(projectRef(id), 'members', uid)
 const projectIndex = (uid: string) => collection(db(), 'users', uid, 'projects')
 const partRef = (id: string, part: string) => doc(projectRef(id), 'parts', part)
+const sourcesRef = (id: string) => collection(projectRef(id), 'sources')
 const row = <T,>(item: { id: string; data: () => DocumentData }) => ({ ...item.data(), id: item.id }) as T
 
 export function watchProjects(uid: string, done: (ids: string[]) => void, fail: Fail) {
@@ -69,11 +81,20 @@ export async function getRevision(id: string, part: Part) {
   return row<Revision>(item)
 }
 
-export async function createProject(uid: string, name: string, title: string, description: string) {
+function initialPart(fields: PartFields) {
+  return { ...fields, status: 'To do', latest: '', version: 0, feedback: '', createdAt: serverTimestamp() }
+}
+
+export async function createProject(uid: string, name: string, title: string, description: string, template = false) {
   const project = doc(collection(db(), 'projects'))
   const invite = doc(collection(db(), 'invites'))
   const batch = writeBatch(db())
-  batch.set(project, { title, description, ownerId: uid, inviteCode: invite.id, createdAt: serverTimestamp() })
+  const partOrder = template ? researchTemplate.map(([title, instructions]) => {
+    const part = doc(collection(project, 'parts'))
+    batch.set(part, initialPart({ title, instructions, assignee: '', due: '' }))
+    return part.id
+  }) : []
+  batch.set(project, { title, description, ownerId: uid, inviteCode: invite.id, createdAt: serverTimestamp(), partOrder })
   batch.set(invite, { projectId: project.id, createdAt: serverTimestamp() })
   batch.set(memberRef(project.id, uid), { name, inviteCode: invite.id, joinedAt: serverTimestamp() })
   batch.set(doc(projectIndex(uid), project.id), { joinedAt: serverTimestamp() })
@@ -97,24 +118,89 @@ export async function joinProject(uid: string, name: string, inviteCode: string)
 
 export function savePart(project: string, fields: PartFields, id?: string) {
   if (id) return updateDoc(partRef(project, id), fields)
-  return setDoc(doc(collection(projectRef(project), 'parts')), {
-    ...fields, status: 'To do', latest: '', version: 0, feedback: '', createdAt: serverTimestamp(),
+  return setDoc(doc(collection(projectRef(project), 'parts')), initialPart(fields))
+}
+
+export function setCoLeader(project: string, uid: string) {
+  return updateDoc(projectRef(project), { coLeader: uid })
+}
+
+export function reorderParts(project: Project, order: string[]) {
+  return runTransaction(db(), async transaction => {
+    const ref = projectRef(project.id)
+    const current = (await transaction.get(ref)).data()?.partOrder ?? []
+    if (JSON.stringify(current) !== JSON.stringify(project.partOrder ?? [])) throw new Error('The research order changed. Try again.')
+    transaction.update(ref, { partOrder: order })
   })
 }
 export function startPart(project: string, part: string) {
   return updateDoc(partRef(project, part), { status: 'In progress' })
 }
-export function submitPart(project: string, part: string, uid: string, text: string, link: string) {
+export async function submitPart(project: string, part: string, uid: string, text: string, link: string, file?: File) {
   const ref = partRef(project, part)
   const draft = doc(collection(ref, 'revisions'))
+  const pdf = await preparePdf(file)
   return runTransaction(db(), async transaction => {
     const value = (await transaction.get(ref)).data()
     if (!value || value.assignee !== uid) throw new Error('This part is no longer assigned to you.')
     if (value.status === 'Approved') throw new Error('This part has already been approved.')
     const version = value.version + 1
-    transaction.set(draft, { author: uid, text, link, version, createdAt: serverTimestamp() })
+    transaction.set(draft, { author: uid, text, link, version, createdAt: serverTimestamp(), ...(pdf && { pdf: pdf.info }) })
+    pdf?.chunks.forEach((data, index) => transaction.set(doc(draft, 'pdfChunks', String(index)), { data }))
     transaction.update(ref, { latest: draft.id, version, status: 'Submitted', feedback: '' })
   })
+}
+
+async function preparePdf(file?: File) {
+  if (!file?.size) return
+  if (file.size > pdfLimit) throw new Error('Choose a PDF up to 5 MiB.')
+  if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Choose a valid PDF file.')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const chunks = Array.from({ length: Math.ceil(bytes.length / pdfChunkSize) }, (_, index) =>
+    Bytes.fromUint8Array(bytes.subarray(index * pdfChunkSize, (index + 1) * pdfChunkSize)))
+  return { info: { name: file.name.slice(0, 160), size: file.size }, chunks }
+}
+
+export function watchSources(project: string, done: (sources: Source[]) => void, fail: Fail) {
+  return onSnapshot(query(sourcesRef(project), orderBy('createdAt', 'desc')), value => done(value.docs.map(row<Source>)), fail)
+}
+
+export async function addSource(project: string, uid: string, fields: Pick<Source, 'title' | 'citation' | 'notes' | 'link' | 'part'>, file?: File) {
+  const pdf = await preparePdf(file)
+  const ref = doc(sourcesRef(project))
+  const batch = writeBatch(db())
+  batch.set(ref, { ...fields, author: uid, createdAt: serverTimestamp(), ...(pdf && { pdf: pdf.info }) })
+  pdf?.chunks.forEach((data, index) => batch.set(doc(ref, 'pdfChunks', String(index)), { data }))
+  await batch.commit()
+}
+
+export async function removeSource(project: string, source: Source) {
+  const ref = doc(sourcesRef(project), source.id)
+  const chunks = await getDocs(collection(ref, 'pdfChunks'))
+  const batch = writeBatch(db())
+  chunks.forEach(chunk => batch.delete(chunk.ref))
+  batch.delete(ref)
+  await batch.commit()
+}
+
+export type PdfAttachment = PdfInfo & ({ source: string } | { part: string; revision: string })
+
+export async function loadPdf(project: string, attachment: PdfAttachment) {
+  const ref = 'source' in attachment ? doc(sourcesRef(project), attachment.source) :
+    doc(partRef(project, attachment.part), 'revisions', attachment.revision)
+  const count = Math.ceil(attachment.size / pdfChunkSize)
+  if (count < 1 || attachment.size > pdfLimit) throw new Error('The PDF could not be opened.')
+  const chunks = await Promise.all(Array.from({ length: count }, (_, index) => getDoc(doc(ref, 'pdfChunks', String(index)))))
+  const output = new Uint8Array(attachment.size)
+  let offset = 0
+  for (const chunk of chunks) {
+    const bytes = (chunk.data()?.data as Bytes | undefined)?.toUint8Array()
+    if (!bytes || offset + bytes.length > output.length) throw new Error('The PDF could not be opened.')
+    output.set(bytes, offset)
+    offset += bytes.length
+  }
+  if (offset !== output.length) throw new Error('The PDF could not be opened.')
+  return output
 }
 export function reviewPart(project: string, part: string, draft: string, status: 'Approved' | 'Needs revision', feedback: string) {
   const ref = partRef(project, part)

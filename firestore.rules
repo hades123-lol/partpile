@@ -9,6 +9,24 @@ service cloud.firestore {
     function revisionPath(id, part, revision) { return /databases/$(database)/documents/projects/$(id)/parts/$(part)/revisions/$(revision); }
     function member(id) { return signedIn() && exists(memberPath(id, request.auth.uid)); }
     function owner(id) { return signedIn() && get(projectPath(id)).data.ownerId == request.auth.uid; }
+    function leader(id) {
+      return owner(id) || (member(id) && get(projectPath(id)).data.get('coLeader', '') == request.auth.uid);
+    }
+    function validOrder(value) { return value is list && value.size() <= 300; }
+    function validPdf(data) {
+      return !('pdf' in data) || (data.pdf is map && data.pdf.keys().hasOnly(['name', 'size'])
+        && text(data.pdf.name, 160) && data.pdf.name.size() > 0
+        && data.pdf.size is int && data.pdf.size > 0 && data.pdf.size <= 5242880);
+    }
+    function https(value) { return value == '' || value.matches('^https://[^ ]+$'); }
+    function validChunk(path, index) {
+      let parent = getAfter(path).data;
+      let remaining = parent.pdf.size - int(index) * 524288;
+      return !exists(path) && parent.author == request.auth.uid && 'pdf' in parent
+        && request.resource.data.keys().hasOnly(['data']) && request.resource.data.data is bytes
+        && remaining > 0 && request.resource.data.data.size() == (remaining > 524288 ? 524288 : remaining);
+    }
+    function sourcePath(id, source) { return /databases/$(database)/documents/projects/$(id)/sources/$(source); }
     function text(value, limit) { return value is string && value.size() <= limit; }
     function timed(field) { return field == request.time; }
     function code(value) { return value is string && value.matches('^[A-Za-z0-9]{20}$'); }
@@ -34,12 +52,19 @@ service cloud.firestore {
     match /projects/{id} {
       allow get: if member(id);
       allow create: if signedIn() && code(id)
-        && request.resource.data.keys().hasOnly(['title', 'description', 'ownerId', 'inviteCode', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['title', 'description', 'ownerId', 'inviteCode', 'createdAt', 'partOrder'])
+        && validOrder(request.resource.data.get('partOrder', []))
         && text(request.resource.data.title, 100) && request.resource.data.title.size() > 0
         && text(request.resource.data.description, 300) && request.resource.data.ownerId == request.auth.uid
         && timed(request.resource.data.createdAt) && code(request.resource.data.inviteCode)
         && getAfter(invitePath(request.resource.data.inviteCode)).data.projectId == id
         && existsAfter(memberPath(id, request.auth.uid));
+      allow update: if (owner(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coLeader'])
+          && text(request.resource.data.coLeader, 128)
+          && (request.resource.data.coLeader == '' || (request.resource.data.coLeader != request.auth.uid
+            && exists(memberPath(id, request.resource.data.coLeader)))))
+        || (leader(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['partOrder'])
+          && validOrder(request.resource.data.partOrder));
       match /members/{uid} {
         allow read: if member(id);
         allow create: if signedIn() && request.auth.uid == uid
@@ -50,7 +75,9 @@ service cloud.firestore {
       }
       match /parts/{part} {
         allow read: if member(id);
-        allow create: if owner(id) && editFields(id, request.resource.data)
+        allow create: if signedIn()
+          && (getAfter(projectPath(id)).data.ownerId == request.auth.uid || leader(id))
+          && editFields(id, request.resource.data)
           && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
           && request.resource.data.status == 'To do' && request.resource.data.latest == ''
           && request.resource.data.version == 0 && request.resource.data.feedback == ''
@@ -69,7 +96,7 @@ service cloud.firestore {
             && getAfter(revisionPath(id, part, next.latest)).data.version == next.version
             && getAfter(revisionPath(id, part, next.latest)).data.author == request.auth.uid;
         }
-        allow update: if (owner(id) && (
+        allow update: if (leader(id) && (
             (changedOnly(['title', 'instructions', 'assignee', 'due']) && editFields(id, request.resource.data))
             || (changedOnly(['status', 'feedback']) && resource.data.status == 'Submitted'
               && request.resource.data.status in ['Approved', 'Needs revision']
@@ -82,14 +109,38 @@ service cloud.firestore {
         match /revisions/{revision} {
           allow read: if member(id);
           allow create: if member(id) && get(partPath(id, part)).data.assignee == request.auth.uid
-            && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt', 'pdf'])
             && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
             && text(request.resource.data.text, 20000) && text(request.resource.data.link, 2000)
-            && (request.resource.data.text.size() > 0 || request.resource.data.link.size() > 0)
-            && (request.resource.data.link == '' || request.resource.data.link.matches('^https://[^ ]+$'))
+            && (request.resource.data.text.size() > 0 || request.resource.data.link.size() > 0 || 'pdf' in request.resource.data)
+            && validPdf(request.resource.data) && https(request.resource.data.link)
             && request.resource.data.version == get(partPath(id, part)).data.version + 1
             && getAfter(partPath(id, part)).data.latest == revision
             && getAfter(partPath(id, part)).data.version == request.resource.data.version;
+          match /pdfChunks/{index} {
+            allow get: if member(id);
+            allow create: if member(id) && index.matches('^[0-9]$') && validChunk(revisionPath(id, part, revision), index);
+          }
+        }
+      }
+      match /sources/{source} {
+        function canRemove() {
+          return member(id) && (leader(id) || get(sourcePath(id, source)).data.author == request.auth.uid);
+        }
+        allow read: if member(id);
+        allow create: if member(id)
+          && request.resource.data.keys().hasOnly(['author', 'title', 'citation', 'notes', 'link', 'part', 'createdAt', 'pdf'])
+          && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
+          && text(request.resource.data.title, 160) && request.resource.data.title.size() > 0
+          && text(request.resource.data.citation, 1500) && text(request.resource.data.notes, 3000)
+          && text(request.resource.data.link, 2000) && https(request.resource.data.link)
+          && (request.resource.data.part == '' || (code(request.resource.data.part) && exists(partPath(id, request.resource.data.part))))
+          && validPdf(request.resource.data);
+        allow delete: if canRemove();
+        match /pdfChunks/{index} {
+          allow read: if member(id);
+          allow create: if member(id) && index.matches('^[0-9]$') && validChunk(sourcePath(id, source), index);
+          allow delete: if canRemove() && !existsAfter(sourcePath(id, source));
         }
       }
     }
