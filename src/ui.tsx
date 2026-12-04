@@ -43,8 +43,8 @@ export function Modal({ title, onClose, children, wide = false }: { title: strin
   </dialog>
 }
 
-export function ActionForm({ label, run, children }: {
-  label: string; run: (values: FormData) => Promise<void>; children: ReactNode
+export function ActionForm({ label, run, children, danger = false }: {
+  label: string; run: (values: FormData) => Promise<void>; children?: ReactNode; danger?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -61,7 +61,7 @@ export function ActionForm({ label, run, children }: {
   return <form className="action-form" onSubmit={submit} aria-busy={busy}>
     <fieldset disabled={busy}>{children}
       {message && <p role="alert" className="error">{message}</p>}
-      <button className="button primary" type="submit">{busy && <LoaderCircle className="spin" size={17} aria-hidden="true" />}{label}</button>
+      <button className={'button ' + (danger ? 'danger' : 'primary')} type="submit">{busy && <LoaderCircle className="spin" size={17} aria-hidden="true" />}{label}</button>
     </fieldset>
   </form>
 }

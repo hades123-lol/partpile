@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, UserRound, Users } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Trash2, UserRound, Users } from 'lucide-react'
 import {
-  getRevision, reviewPart, savePart, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
+  getRevision, reviewPart, savePart, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
   type Member, type Part, type Project, type Revision, type Status,
 } from './data'
 import { ActionForm, errorMessage, Modal, required, safeDraftLink, StatusBadge, value } from './ui'
@@ -32,7 +32,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
   const [detailOpen, setDetailOpen] = useState(false)
   const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
-  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | null>(null)
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | null>(null)
   const [message, setMessage] = useState('')
   const [exporting, setExporting] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
@@ -104,6 +104,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
           <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
           {owner && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
           {leader && <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>}
+          {owner && <button className="icon-button" type="button" title="Delete project" aria-label="Delete project" onClick={() => setModal('delete')}><Trash2 size={17} /></button>}
         </div>
       </header>
       {parts && parts.length > 0 && <div className="progress-row">
@@ -158,6 +159,12 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       </div>}
     </div>
     {modal === 'invite' && <Invite project={project} close={() => setModal(null)} />}
+    {owner && modal === 'delete' && <Modal title="Delete project?" onClose={() => setModal(null)}>
+      <ActionForm label="Move to Trash" danger run={async () => { await setProjectDeleted(project.id, true); setModal(null) }}>
+        <p><strong>{project.title}</strong> will disappear for everyone in the group. You can restore it from Trash.</p>
+        <button className="button secondary" type="button" onClick={() => setModal(null)}>Cancel</button>
+      </ActionForm>
+    </Modal>}
     {modal === 'members' && <ProjectMembers project={project} members={members} owner={owner} close={() => setModal(null)} />}
     {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} close={() => setModal(null)} />}
     {modal === 'order' && ordered && <PartOrder key={(project.partOrder ?? []).join(',')} project={project} parts={ordered} close={() => setModal(null)} />}

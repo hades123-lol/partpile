@@ -31,7 +31,7 @@ function db() {
 export const statuses = ['To do', 'In progress', 'Submitted', 'Needs revision', 'Approved'] as const
 export type Status = typeof statuses[number]
 export type PartFields = { title: string; instructions: string; assignee: string; due: string }
-export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[] }
+export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[]; deletedAt?: Timestamp | null }
 export type Member = { id: string; name: string }
 export type Part = PartFields & {
   id: string; status: Status; latest: string; version: number; feedback: string
@@ -63,7 +63,9 @@ export function watchProjects(uid: string, done: (ids: string[]) => void, fail: 
     value => done(value.docs.filter(item => !item.metadata.hasPendingWrites).map(item => item.id)), fail)
 }
 export function watchProject(id: string, done: (project: Project | null) => void, fail: Fail) {
-  return onSnapshot(projectRef(id), value => done(value.exists() ? row<Project>(value) : null), fail)
+  return onSnapshot(projectRef(id), { includeMetadataChanges: true }, value => {
+    if (!value.metadata.hasPendingWrites) done(value.exists() ? row<Project>(value) : null)
+  }, fail)
 }
 export function watchMembers(id: string, done: (members: Member[]) => void, fail: Fail) {
   return onSnapshot(query(collection(projectRef(id), 'members'), orderBy('name')), value => done(value.docs.map(row<Member>)), fail)
@@ -108,7 +110,10 @@ export async function joinProject(uid: string, name: string, inviteCode: string)
   if (!invite.exists()) throw new Error('This invite was not found.')
   const id: string = invite.data().projectId
   const index = doc(projectIndex(uid), id)
-  if ((await getDoc(index)).exists()) return id
+  if ((await getDoc(index)).exists()) {
+    if ((await getDoc(projectRef(id))).data()?.deletedAt) throw new Error('This project is in Trash.')
+    return id
+  }
   const batch = writeBatch(db())
   batch.set(memberRef(id, uid), { name, inviteCode, joinedAt: serverTimestamp() })
   batch.set(index, { joinedAt: serverTimestamp() })
@@ -123,6 +128,10 @@ export function savePart(project: string, fields: PartFields, id?: string) {
 
 export function setCoLeader(project: string, uid: string) {
   return updateDoc(projectRef(project), { coLeader: uid })
+}
+
+export function setProjectDeleted(project: string, deleted: boolean) {
+  return updateDoc(projectRef(project), { deletedAt: deleted ? serverTimestamp() : null })
 }
 
 export function reorderParts(project: Project, order: string[]) {

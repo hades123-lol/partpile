@@ -98,6 +98,11 @@ dialog.project-drawer {
 .project-tab:hover { background: #e6e8ff; }
 .drawer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .drawer-actions .button { padding-inline: 6px; }
+.drawer-actions .trash-button { grid-column: 1 / -1; }
+.trash-list li { align-items: center; }
+.trash-list .action-form { padding: 0; }
+.button.danger { background: #aa2943; border-color: #aa2943; color: #fff; box-shadow: none; }
+.button.danger:hover:enabled { background: #8c2036; }
 .main, .project-view { min-width: 0; }
 .project-view { display: grid; gap: 16px; }
 .project-overview { padding: clamp(15px, 1.6vw, 23px); }

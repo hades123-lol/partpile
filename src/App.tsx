@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
-import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, X } from 'lucide-react'
-import { auth, createProject, joinProject, watchProject, watchProjects, type Project } from './data'
+import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Trash2, X } from 'lucide-react'
+import { auth, createProject, joinProject, setProjectDeleted, watchProject, watchProjects, type Project } from './data'
 import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
 import { ProjectBoard } from './ProjectBoard'
 
@@ -57,21 +57,26 @@ function SignIn() {
 
 function Workspace({ user }: { user: User }) {
   const [ids, setIds] = useState<string[]>()
-  const [projects, setProjects] = useState<Record<string, Project>>({})
+  const [projects, setProjects] = useState<Record<string, Project | null>>({})
   const [selected, setSelected] = useState('')
   const [message, setMessage] = useState('')
-  const [modal, setModal] = useState<'new' | 'join' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
+  const [modal, setModal] = useState<'new' | 'join' | 'trash' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
   const [profile, setProfile] = useState(false)
   const [navigatorOpen, setNavigatorOpen] = useState(false)
   const navigator = useRef<HTMLDialogElement>(null)
   const projectMenu = useRef<HTMLButtonElement>(null)
-  const active = selected || ids?.[0] || ''
+  const visibleIds = ids?.filter(id => projects[id] !== null && !projects[id]?.deletedAt) ?? []
+  const trash = (ids ?? []).flatMap(id => {
+    const item = projects[id]
+    return item?.deletedAt && item.ownerId === user.uid ? [item] : []
+  })
+  const active = visibleIds.includes(selected) ? selected : visibleIds[0] ?? ''
   const project = projects[active]
 
   useEffect(() => watchProjects(user.uid, setIds, error => setMessage(errorMessage(error))), [user.uid])
   useEffect(() => {
     const watchers = ids?.map(id => watchProject(id, item => {
-      if (item) setProjects(current => ({ ...current, [id]: item }))
+      setProjects(current => ({ ...current, [id]: item }))
     }, error => setMessage(errorMessage(error))))
     return () => watchers?.forEach(stop => stop())
   }, [ids])
@@ -129,13 +134,13 @@ function Workspace({ user }: { user: User }) {
         </header>
         <nav className="project-nav" aria-label="Your projects">
           <ul className="project-list" role="list">
-            {ids?.map(id => projects[id] && <li key={id}>
+            {visibleIds.map(id => projects[id] && <li key={id}>
               <button className="project-tab" aria-current={active === id ? 'page' : undefined}
                 onClick={() => {
                   setSelected(id)
                   navigator.current?.close()
                   projectMenu.current?.focus({ preventScroll: true })
-                }}><FileText size={17} aria-hidden="true" /> <span>{projects[id].title}</span></button>
+                }}><FileText size={17} aria-hidden="true" /> <span>{projects[id]?.title}</span></button>
             </li>)}
           </ul>
         </nav>
@@ -146,10 +151,22 @@ function Workspace({ user }: { user: User }) {
           <button className="button secondary" type="button" onClick={() => { navigator.current?.close(); setModal('join') }}>
             <Link2 size={17} aria-hidden="true" /> Join project
           </button>
+          {trash.length > 0 && <button className="button secondary trash-button" type="button" onClick={() => {
+            navigator.current?.close()
+            setModal('trash')
+          }}><Trash2 size={17} aria-hidden="true" /> Trash ({trash.length})</button>}
         </div>
       </div>
     </dialog>
-    {modal && <Modal title={modal === 'new' ? 'New project' : 'Join a project'} onClose={closeProjectModal}>
+    {modal === 'trash' && <Modal title="Project Trash" onClose={() => setModal(null)}>
+      {trash.length ? <ul className="members trash-list">
+        {trash.map(item => <li key={item.id}>
+          <strong>{item.title}</strong>
+          <ActionForm label="Restore" run={async () => { await setProjectDeleted(item.id, false); setSelected(item.id); setModal(null) }} />
+        </li>)}
+      </ul> : <p className="modal-content">Trash is empty.</p>}
+    </Modal>}
+    {(modal === 'new' || modal === 'join') && <Modal title={modal === 'new' ? 'New project' : 'Join a project'} onClose={closeProjectModal}>
       <ActionForm label={modal === 'new' ? 'Create project' : 'Join project'} run={async data => {
         const name = required(data, 'member', 'your display name')
         const id = modal === 'new'
