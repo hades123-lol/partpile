@@ -1,0 +1,133 @@
+import { useEffect, useState } from 'react'
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
+import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Plus } from 'lucide-react'
+import { auth, createProject, joinProject, watchProject, watchProjects, type Project } from './data'
+import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
+import { ProjectBoard } from './ProjectBoard'
+
+const pendingInvite = new URLSearchParams(location.search).get('join') ?? ''
+
+export function App() {
+  const [user, setUser] = useState<User | null | undefined>(auth ? undefined : null)
+  useEffect(() => auth ? onAuthStateChanged(auth, setUser) : undefined, [])
+  if (!auth) return <main className="login">
+    <Logo /><h1>Set up Partpile</h1><p>Connect Firebase to enable sign-in and shared research projects.</p>
+  </main>
+  if (user === undefined) return <main className="login"><Logo /><p role="status">Opening Partpile…</p></main>
+  if (!user) return <SignIn />
+  return <Workspace key={user.uid} user={user} />
+}
+
+function SignIn() {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+
+  async function continueWithGoogle() {
+    if (!auth || busy) return
+    setMessage('')
+    setBusy(true)
+    try {
+      const provider = new GoogleAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      await signInWithPopup(auth, provider)
+    } catch (error) {
+      setMessage(errorMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <main className="login">
+    <Logo />
+    <h1>Sign in</h1>
+    <p>{pendingInvite ? 'Sign in to accept your group’s invitation.' : 'Assign research parts, share drafts, and review them together.'}</p>
+    <button className="button google-sign-in" type="button" disabled={busy} aria-busy={busy} onClick={() => void continueWithGoogle()}>
+      {busy ? <LoaderCircle className="spin" size={18} aria-hidden="true" /> :
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48">
+          <path fill="#4285f4" d="M43.61 24.46c0-1.36-.12-2.66-.35-3.92H24v7.43h11a9.4 9.4 0 0 1-4.08 6.15v5.1h6.61c3.86-3.56 6.08-8.8 6.08-14.76Z" />
+          <path fill="#34a853" d="M24 44c5.51 0 10.13-1.83 13.51-4.78l-6.61-5.1a12.3 12.3 0 0 1-18.32-6.45H5.76v5.27A20 20 0 0 0 24 44Z" />
+          <path fill="#fbbc05" d="M12.58 27.67a12 12 0 0 1 0-7.34v-5.27H5.76a20 20 0 0 0 0 17.88l6.82-5.27Z" />
+          <path fill="#ea4335" d="M24 11.93c2.99 0 5.65 1.03 7.75 3.05l5.82-5.82A19.2 19.2 0 0 0 24 4 20 20 0 0 0 5.76 15.06l6.82 5.27A12 12 0 0 1 24 11.93Z" />
+        </svg>}
+      {busy ? 'Waiting for Google…' : 'Continue with Google'}
+    </button>
+    {message && <p className="error" role="alert">{message}</p>}
+  </main>
+}
+
+function Workspace({ user }: { user: User }) {
+  const [ids, setIds] = useState<string[]>()
+  const [projects, setProjects] = useState<Record<string, Project>>({})
+  const [selected, setSelected] = useState('')
+  const [message, setMessage] = useState('')
+  const [modal, setModal] = useState<'new' | 'join' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
+  const [profile, setProfile] = useState(false)
+  const active = selected || ids?.[0] || ''
+  const project = projects[active]
+
+  useEffect(() => watchProjects(user.uid, setIds, error => setMessage(errorMessage(error))), [user.uid])
+  useEffect(() => {
+    const watchers = ids?.map(id => watchProject(id, item => {
+      if (item) setProjects(current => ({ ...current, [id]: item }))
+    }, error => setMessage(errorMessage(error))))
+    return () => watchers?.forEach(stop => stop())
+  }, [ids])
+
+  function closeProjectModal() {
+    setModal(null)
+    const url = new URL(location.href)
+    url.searchParams.delete('join')
+    if (url.href !== location.href) history.replaceState(null, '', url)
+  }
+
+  return <>
+    <header className="app-header">
+      <Logo />
+      <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
+      {profile && <div className="account-menu">
+        <span>{user.displayName || user.email}</span>
+        <button className="button secondary" onClick={() => { if (auth) void signOut(auth).catch(error => setMessage(errorMessage(error))) }}><LogOut size={16} /> Sign out</button>
+      </div>}
+    </header>
+    <div className="workspace">
+      <aside className="sidebar" aria-label="Projects">
+        <div className="sidebar-head"><h2>Projects</h2><button className="icon-button" aria-label="New project" onClick={() => setModal('new')}><Plus size={18} /></button></div>
+        <nav aria-label="Your projects">
+          {ids?.map(id => projects[id] && <button key={id} className="project-tab" aria-current={active === id ? 'page' : undefined}
+            onClick={() => setSelected(id)}><FileText size={17} /> <span>{projects[id].title}</span></button>)}
+        </nav>
+        <button className="side-join" onClick={() => setModal('join')}><Link2 size={17} /> Join project</button>
+      </aside>
+      <main className="main">
+        {message && <p className="error" role="alert">{message}</p>}
+        {project ? <ProjectBoard key={project.id} project={project} uid={user.uid} /> :
+          active || !ids ? !message && <p role="status">Loading projects…</p> :
+            <section className="empty projects-empty">
+              <FolderPlus size={29} aria-hidden="true" />
+              <h1>Start a research project</h1>
+              <p>Create a project to assign parts and collect drafts, or join your group with an invite.</p>
+              <div className="button-row">
+                <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New project</button>
+                <button className="button secondary" onClick={() => setModal('join')}>Join project <ArrowRight size={16} /></button>
+              </div>
+            </section>}
+      </main>
+    </div>
+    {modal && <Modal title={modal === 'new' ? 'New project' : 'Join a project'} onClose={closeProjectModal}>
+      <ActionForm label={modal === 'new' ? 'Create project' : 'Join project'} run={async data => {
+        const name = required(data, 'member', 'your display name')
+        const id = modal === 'new'
+          ? await createProject(user.uid, name, required(data, 'title', 'a project name'), value(data, 'description'))
+          : await joinProject(user.uid, name, inviteCode(required(data, 'invite', 'an invite link or code')))
+        setSelected(id)
+        closeProjectModal()
+      }}>
+        {modal === 'new' ? <>
+          <label>Project name<input name="title" maxLength={100} required placeholder="Media habits study" /></label>
+          <label>Description <small>(optional)</small><textarea name="description" rows={2} maxLength={300} /></label>
+        </> : <label>Invite link or code<input name="invite" defaultValue={new URLSearchParams(location.search).get('join') ?? ''} maxLength={1000} autoCapitalize="none" required /></label>}
+        <label>Your name in this project<input name="member" maxLength={60} defaultValue={user.displayName ?? ''} required /></label>
+      </ActionForm>
+    </Modal>}
+  </>
+}

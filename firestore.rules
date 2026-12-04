@@ -1,0 +1,97 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function projectPath(id) { return /databases/$(database)/documents/projects/$(id); }
+    function memberPath(id, uid) { return /databases/$(database)/documents/projects/$(id)/members/$(uid); }
+    function invitePath(code) { return /databases/$(database)/documents/invites/$(code); }
+    function partPath(id, part) { return /databases/$(database)/documents/projects/$(id)/parts/$(part); }
+    function revisionPath(id, part, revision) { return /databases/$(database)/documents/projects/$(id)/parts/$(part)/revisions/$(revision); }
+    function member(id) { return signedIn() && exists(memberPath(id, request.auth.uid)); }
+    function owner(id) { return signedIn() && get(projectPath(id)).data.ownerId == request.auth.uid; }
+    function text(value, limit) { return value is string && value.size() <= limit; }
+    function timed(field) { return field == request.time; }
+    function code(value) { return value is string && value.matches('^[A-Za-z0-9]{20}$'); }
+    function editFields(id, value) {
+      return text(value.title, 100) && value.title.size() > 0 && text(value.instructions, 3000)
+        && (value.due == '' || (value.due is string && value.due.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && text(value.assignee, 128) && (value.assignee == '' || exists(memberPath(id, value.assignee)));
+    }
+    match /invites/{invite} {
+      allow get: if signedIn();
+      allow create: if signedIn() && code(invite)
+        && request.resource.data.keys().hasOnly(['projectId', 'createdAt'])
+        && code(request.resource.data.projectId) && timed(request.resource.data.createdAt)
+        && getAfter(projectPath(request.resource.data.projectId)).data.ownerId == request.auth.uid
+        && getAfter(projectPath(request.resource.data.projectId)).data.inviteCode == invite;
+    }
+    match /users/{uid}/projects/{id} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['joinedAt']) && timed(request.resource.data.joinedAt)
+        && existsAfter(memberPath(id, uid));
+    }
+    match /projects/{id} {
+      allow get: if member(id);
+      allow create: if signedIn() && code(id)
+        && request.resource.data.keys().hasOnly(['title', 'description', 'ownerId', 'inviteCode', 'createdAt'])
+        && text(request.resource.data.title, 100) && request.resource.data.title.size() > 0
+        && text(request.resource.data.description, 300) && request.resource.data.ownerId == request.auth.uid
+        && timed(request.resource.data.createdAt) && code(request.resource.data.inviteCode)
+        && getAfter(invitePath(request.resource.data.inviteCode)).data.projectId == id
+        && existsAfter(memberPath(id, request.auth.uid));
+      match /members/{uid} {
+        allow read: if member(id);
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['name', 'inviteCode', 'joinedAt'])
+          && text(request.resource.data.name, 60) && request.resource.data.name.size() > 0
+          && timed(request.resource.data.joinedAt) && code(request.resource.data.inviteCode)
+          && getAfter(invitePath(request.resource.data.inviteCode)).data.projectId == id;
+      }
+      match /parts/{part} {
+        allow read: if member(id);
+        allow create: if owner(id) && editFields(id, request.resource.data)
+          && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
+          && request.resource.data.status == 'To do' && request.resource.data.latest == ''
+          && request.resource.data.version == 0 && request.resource.data.feedback == ''
+          && timed(request.resource.data.createdAt);
+        function changedOnly(keys) {
+          return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+        }
+        function assigned() {
+          return signedIn() && resource.data.assignee == request.auth.uid && member(id);
+        }
+        function submitted() {
+          let next = request.resource.data;
+          return resource.data.status != 'Approved' && next.status == 'Submitted'
+            && changedOnly(['latest', 'version', 'status', 'feedback'])
+            && code(next.latest) && next.version == resource.data.version + 1 && next.feedback == ''
+            && getAfter(revisionPath(id, part, next.latest)).data.version == next.version
+            && getAfter(revisionPath(id, part, next.latest)).data.author == request.auth.uid;
+        }
+        allow update: if (owner(id) && (
+            (changedOnly(['title', 'instructions', 'assignee', 'due']) && editFields(id, request.resource.data))
+            || (changedOnly(['status', 'feedback']) && resource.data.status == 'Submitted'
+              && request.resource.data.status in ['Approved', 'Needs revision']
+              && text(request.resource.data.feedback, 2000)
+              && (request.resource.data.status == 'Approved' || request.resource.data.feedback.size() > 0))
+          )) || (assigned() && (
+            (resource.data.status == 'To do' && request.resource.data.status == 'In progress' && changedOnly(['status']))
+            || submitted()
+          ));
+        match /revisions/{revision} {
+          allow read: if member(id);
+          allow create: if member(id) && get(partPath(id, part)).data.assignee == request.auth.uid
+            && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt'])
+            && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
+            && text(request.resource.data.text, 20000) && text(request.resource.data.link, 2000)
+            && (request.resource.data.text.size() > 0 || request.resource.data.link.size() > 0)
+            && (request.resource.data.link == '' || request.resource.data.link.matches('^https://[^ ]+$'))
+            && request.resource.data.version == get(partPath(id, part)).data.version + 1
+            && getAfter(partPath(id, part)).data.latest == revision
+            && getAfter(partPath(id, part)).data.version == request.resource.data.version;
+        }
+      }
+    }
+  }
+}

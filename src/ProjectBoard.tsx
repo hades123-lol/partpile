@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from 'react'
+import { ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Users } from 'lucide-react'
+import {
+  getRevision, reviewPart, savePart, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
+  type Member, type Part, type Project, type Revision, type Status,
+} from './data'
+import { ActionForm, errorMessage, Modal, required, safeDraftLink, StatusBadge, value } from './ui'
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+export function ProjectBoard({ project, uid }: { project: Project; uid: string }) {
+  const [members, setMembers] = useState<Member[]>([])
+  const [parts, setParts] = useState<Part[]>()
+  const [selected, setSelected] = useState('')
+  const [filter, setFilter] = useState<Status | 'all'>('all')
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | null>(null)
+  const [message, setMessage] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const detail = useRef<HTMLDivElement>(null)
+  const owner = project.ownerId === uid
+  const approved = parts?.filter(part => part.status === 'Approved') ?? []
+  const shown = parts?.filter(part => filter === 'all' || part.status === filter)
+  const active = shown?.find(part => part.id === selected) ?? shown?.[0]
+
+  useEffect(() => {
+    const fail = (error: Error) => setMessage(errorMessage(error))
+    const stopMembers = watchMembers(project.id, setMembers, fail)
+    const stopParts = watchParts(project.id, setParts, fail)
+    return () => { stopMembers(); stopParts() }
+  }, [project.id])
+
+  async function exportApproved() {
+    setExporting(true)
+    setMessage('')
+    try {
+      const drafts = await Promise.all(approved.map(async part => {
+        const draft = await getRevision(project.id, part)
+        return [part.title, draft.text, safeDraftLink(draft.link)].filter(Boolean).join('\n')
+      }))
+      const url = URL.createObjectURL(new Blob([[project.title, ...drafts].join('\n\n')], { type: 'text/plain;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'partpile-approved-drafts.txt'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    } catch (error) { setMessage(errorMessage(error)) }
+    finally { setExporting(false) }
+  }
+
+  return <>
+    <header className="project-head">
+      <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
+      <div className="button-row">
+        <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members</button>
+        {owner && <>
+          <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>
+          <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>
+        </>}
+      </div>
+    </header>
+    {parts && <div className="progress-row">
+      <progress max={parts.length || 1} value={approved.length} aria-label="Approved research parts" />
+      <span>{approved.length} of {parts.length} parts approved</span>
+    </div>}
+    {message && <p className="error" role="alert">{message}</p>}
+    <div className="board" data-detail={Boolean(active)}>
+      <section className="parts" aria-label="Research parts">
+        <header className="parts-head">
+          <h2>Research parts</h2>
+          <select aria-label="Filter by status" value={filter} onChange={event => setFilter(event.target.value as Status | 'all')}>
+            <option value="all">All statuses</option>{statuses.map(status => <option key={status}>{status}</option>)}
+          </select>
+        </header>
+        {!shown ? !message && <p role="status">Loading research parts…</p> : !shown.length ?
+          <div className="empty">{filter === 'all' ? 'No parts yet. Parts will appear here when the project owner adds them.' : 'No parts match this status.'}</div> :
+          <div className="part-list">
+            <div className="part-list-head" aria-hidden="true"><span>Part</span><span>Assigned to</span><span>Status</span></div>
+            <ul>{shown.map(part => <li key={part.id}>
+              <button className="part-row" aria-pressed={active?.id === part.id} onClick={() => {
+                setSelected(part.id)
+                if (matchMedia('(max-width: 900px)').matches) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: 'start' }))
+              }}>
+                <span className="part-name"><FileText size={19} aria-hidden="true" /> <strong>{part.title}</strong></span>
+                <span className="assignee">{members.find(person => person.id === part.assignee)?.name || 'Unassigned'}</span>
+                <StatusBadge status={part.status} />
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </li>)}</ul>
+          </div>}
+        {!!approved.length && <button className="button secondary export" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> {exporting ? 'Preparing drafts…' : 'Export approved parts'}</button>}
+      </section>
+      {active && <div className="detail-slot" ref={detail}><PartDetail key={active.id} project={project.id} part={active} uid={uid} owner={owner} members={members} onEdit={() => setModal('edit')} /></div>}
+    </div>
+    {modal === 'invite' && <Invite project={project} close={() => setModal(null)} />}
+    {modal === 'members' && <Modal title="Project members" onClose={() => setModal(null)}>
+      <ul className="members">{members.map(member => <li key={member.id}>{member.name}{member.id === project.ownerId && <span>Owner</span>}</li>)}</ul>
+    </Modal>}
+    {(modal === 'new' || (modal === 'edit' && active)) && <Modal title={modal === 'new' ? 'New research part' : 'Edit research part'} onClose={() => setModal(null)}>
+      <PartForm project={project.id} part={modal === 'edit' ? active : undefined} members={members} close={() => setModal(null)} />
+    </Modal>}
+  </>
+}
+
+function Invite({ project, close }: { project: Project; close: () => void }) {
+  const [copied, setCopied] = useState(false)
+  const [message, setMessage] = useState('')
+  const url = new URL(location.pathname, location.origin)
+  url.searchParams.set('join', project.inviteCode)
+  return <Modal title="Invite groupmates" onClose={close}>
+    <div className="modal-content">
+      <p>Anyone with this link can join after signing in. Share it with your groupmates.</p>
+      <label>Invite link<input readOnly value={url.href} onFocus={event => event.currentTarget.select()} /></label>
+      <button className="button primary" onClick={async () => {
+        try { await navigator.clipboard.writeText(url.href); setCopied(true); setMessage('') }
+        catch { setMessage('Select the link above to copy it manually.') }
+      }}><Clipboard size={16} /> {copied ? 'Link copied' : 'Copy invite link'}</button>
+      {message && <p role="status">{message}</p>}
+    </div>
+  </Modal>
+}
+
+function PartForm({ project, part, members, close }: { project: string; part?: Part; members: Member[]; close: () => void }) {
+  return <ActionForm label={part ? 'Save changes' : 'Add part'} run={async data => {
+    await savePart(project, {
+      title: required(data, 'title', 'a part name'), instructions: value(data, 'instructions'),
+      assignee: value(data, 'assignee'), due: value(data, 'due'),
+    }, part?.id)
+    close()
+  }}>
+    <label>Part name<input name="title" defaultValue={part?.title} required maxLength={100} placeholder="Introduction" /></label>
+    <label>Instructions <small>(optional)</small><textarea name="instructions" defaultValue={part?.instructions} rows={3} maxLength={3000} /></label>
+    <label>Assigned to<select name="assignee" defaultValue={part?.assignee ?? ''}><option value="">Unassigned</option>
+      {members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+    <label>Due date <small>(optional)</small><input name="due" type="date" defaultValue={part?.due} /></label>
+  </ActionForm>
+}
+
+function PartDetail({ project, part, uid, owner, members, onEdit }: {
+  project: string; part: Part; uid: string; owner: boolean; members: Member[]; onEdit: () => void;
+}) {
+  const [versions, setVersions] = useState<Revision[]>([])
+  const [mode, setMode] = useState<'submit' | 'revision' | null>(null)
+  const [reviewedDraft, setReviewedDraft] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const latest = versions.find(version => version.id === part.latest)
+  const mine = part.assignee === uid
+  const deadline = new Date(part.due)
+  const date = Number.isNaN(deadline.getTime()) ? '' : dateFormat.format(deadline)
+  const assignee = members.find(member => member.id === part.assignee)?.name
+
+  useEffect(() => watchRevisions(project, part.id, setVersions, error => setMessage(errorMessage(error))), [project, part.id])
+  async function act(action: () => Promise<void>) {
+    setBusy(true)
+    setMessage('')
+    try { await action() }
+    catch (error) { setMessage(errorMessage(error)) }
+    finally { setBusy(false) }
+  }
+
+  return <section className="part-detail" aria-label={part.title}>
+    <header className="detail-head"><h2>{part.title}</h2>{owner && <button className="icon-button" onClick={onEdit} aria-label="Edit part"><Pencil size={17} /></button>}</header>
+    <p className="detail-meta">{assignee ? <>Assigned to <strong>{assignee}</strong></> : 'Unassigned'}{date && <span>Due {date}</span>}</p>
+    {part.instructions && <div className="instructions"><h3>Instructions</h3><p>{part.instructions}</p></div>}
+    <div>
+      <h3>Draft {latest && <span className="version">Version {latest.version}</span>}</h3>
+      {latest ? <Draft version={latest} /> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
+    </div>
+    {part.feedback && <div className="feedback"><h3>Review feedback</h3><p>{part.feedback}</p></div>}
+    {versions.length > 1 && <details className="history"><summary>Previous versions ({versions.length - 1})</summary>
+      {versions.filter(version => version.id !== part.latest).map(version => <div key={version.id}>
+        <h3>Version {version.version}</h3><Draft version={version} />
+      </div>)}
+    </details>}
+    {message && <p className="error" role="alert">{message}</p>}
+    <div className="button-row detail-actions">
+      {mine && part.status === 'To do' && <button className="button secondary" disabled={busy} onClick={() => void act(() => startPart(project, part.id))}>Mark in progress</button>}
+      {mine && part.status !== 'Approved' && <button className="button primary" disabled={busy} onClick={() => setMode('submit')}>{part.latest ? 'Submit new version' : 'Submit draft'}</button>}
+      {owner && part.status === 'Submitted' && <>
+        <button className="button secondary" disabled={busy || !latest} onClick={() => {
+          setReviewedDraft(part.latest)
+          setMode('revision')
+        }}>Request revision</button>
+        <button className="button primary" disabled={busy || !latest} onClick={() => void act(() => reviewPart(project, part.id, part.latest, 'Approved', ''))}>Approve</button>
+      </>}
+    </div>
+    {mode === 'submit' && <Modal title="Submit draft" onClose={() => setMode(null)}>
+      <ActionForm label="Submit for review" run={async data => {
+        const text = value(data, 'text')
+        const entered = value(data, 'link')
+        const link = entered ? safeDraftLink(entered) : ''
+        if (entered && !link) throw new Error('Use an HTTPS link to your draft.')
+        if (!text && !link) throw new Error('Enter your draft text or add a link.')
+        await submitPart(project, part.id, uid, text, link)
+        setMode(null)
+      }}>
+        <label>Draft text<textarea name="text" rows={7} maxLength={20000} defaultValue={latest?.text} /></label>
+        <label>Google Docs or other HTTPS link<input name="link" type="url" maxLength={2000} defaultValue={latest?.link} placeholder="https://docs.google.com/…" /></label>
+      </ActionForm>
+    </Modal>}
+    {mode === 'revision' && <Modal title="Request revision" onClose={() => setMode(null)}>
+      <ActionForm label="Send feedback" run={async data => {
+        await reviewPart(project, part.id, reviewedDraft, 'Needs revision', required(data, 'feedback', 'feedback'))
+        setMode(null)
+      }}><label>What should change?<textarea name="feedback" rows={5} maxLength={2000} required /></label></ActionForm>
+    </Modal>}
+  </section>
+}
+
+function Draft({ version }: { version: Revision }) {
+  const link = safeDraftLink(version.link)
+  return <div className="draft">
+    {version.text && <p>{version.text}</p>}
+    {link && <a href={link} target="_blank" rel="noreferrer">Open draft link <ExternalLink size={14} /></a>}
+  </div>
+}
