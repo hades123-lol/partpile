@@ -20,4 +20,6 @@ Set `VITE_USE_FIREBASE_EMULATOR=true` in `.env.local`. Emulator mode is restrict
 2. Enable Google under Authentication → Sign-in method and select a support email. Create a Cloud Firestore Standard database and deploy the rules with `npx firebase-tools deploy --project YOUR_PROJECT_ID --only firestore:rules`.
 3. Deploy the Vite app to Vercel, with the same four environment variables set for Production. Run `npm run build` and publish `dist`. Add the final Vercel hostname to Firebase Authentication's authorized domains before testing Google sign-in.
 
+Pushes to `main` in the connected GitHub repository deploy the frontend to [Partpile](https://partpile.vercel.app/). Firestore rule changes still deploy through the Firebase CLI.
+
 Invites are private links that grant project access to signed-in recipients. Draft links retain the permissions set by their document provider. Direct file uploads are outside this release.
