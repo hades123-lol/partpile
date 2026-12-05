@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app'
 import { connectAuthEmulator, getAuth } from 'firebase/auth'
 import {
-  Bytes, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, onSnapshot, orderBy, query,
+  Bytes, collection, connectFirestoreEmulator, deleteDoc, doc, getDoc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, where,
   runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch, type DocumentData, type Timestamp,
 } from 'firebase/firestore'
 
@@ -31,7 +31,7 @@ function db() {
 export const statuses = ['To do', 'In progress', 'Submitted', 'Needs revision', 'Approved'] as const
 export type Status = typeof statuses[number]
 export type PartFields = { title: string; instructions: string; assignee: string; due: string }
-export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[]; deletedAt?: Timestamp | null }
+export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[]; deletedAt?: Timestamp | null; archivedAt?: Timestamp | null }
 export type Member = { id: string; name: string }
 export type Part = PartFields & {
   id: string; status: Status; latest: string; version: number; feedback: string
@@ -40,7 +40,15 @@ export type Revision = {
   id: string; author: string; text: string; link: string; version: number; createdAt: Timestamp | null; pdf?: PdfInfo
 }
 export type PdfInfo = { name: string; size: number }
-export type Source = { id: string; author: string; title: string; citation: string; notes: string; link: string; part: string; pdf?: PdfInfo }
+export type CitationFields = { creators: string; year: string; publisher: string }
+export type Source = { id: string; author: string; title: string; citation: string; notes: string; link: string; part: string; pdf?: PdfInfo; apa?: CitationFields }
+export type EntryKind = 'chat' | 'defense' | 'meetings' | 'comments'
+export type EntryFields = {
+  title: string; text: string; assignee: string; slides: string; position: number;
+  part: string; revision: string; paragraph: number;
+}
+export type Entry = EntryFields & { id: string; author: string; createdAt: Timestamp | null }
+export type ChecklistItem = { id: string; title: string; done: boolean }
 export const pdfLimit = 5 * 1024 * 1024
 const pdfChunkSize = 512 * 1024
 const researchTemplate = [
@@ -69,6 +77,11 @@ export function watchProject(id: string, done: (project: Project | null) => void
 }
 export function watchMembers(id: string, done: (members: Member[]) => void, fail: Fail) {
   return onSnapshot(query(collection(projectRef(id), 'members'), orderBy('name')), value => done(value.docs.map(row<Member>)), fail)
+}
+export function watchMembership(id: string, uid: string, removed: () => void, fail: Fail) {
+  return onSnapshot(memberRef(id, uid), { includeMetadataChanges: true }, snapshot => {
+    if (!snapshot.metadata.fromCache && !snapshot.exists()) removed()
+  }, fail)
 }
 export function watchParts(id: string, done: (parts: Part[]) => void, fail: Fail) {
   return onSnapshot(query(collection(projectRef(id), 'parts'), orderBy('createdAt')), value => done(value.docs.map(row<Part>)), fail)
@@ -134,6 +147,77 @@ export function setProjectDeleted(project: string, deleted: boolean) {
   return updateDoc(projectRef(project), { deletedAt: deleted ? serverTimestamp() : null })
 }
 
+export function setProjectArchived(project: string, archived: boolean) {
+  return updateDoc(projectRef(project), { archivedAt: archived ? serverTimestamp() : null })
+}
+
+export async function resetInvite(project: Project) {
+  const ref = projectRef(project.id)
+  const next = doc(collection(db(), 'invites'))
+  await runTransaction(db(), async transaction => {
+    const current = (await transaction.get(ref)).data()
+    if (!current || current.inviteCode !== project.inviteCode) throw new Error('The invite was already updated. Open Invite again.')
+    transaction.set(next, { projectId: project.id, createdAt: serverTimestamp() })
+    transaction.update(ref, { inviteCode: next.id })
+    transaction.delete(doc(db(), 'invites', project.inviteCode))
+  })
+}
+
+export function removeProjectMember(project: Project, uid: string) {
+  const batch = writeBatch(db())
+  batch.delete(memberRef(project.id, uid))
+  batch.delete(doc(projectIndex(uid), project.id))
+  batch.set(doc(projectRef(project.id), 'removedMembers', uid), { removedAt: serverTimestamp() })
+  if (uid === project.coLeader) batch.update(projectRef(project.id), { coLeader: '' })
+  return batch.commit()
+}
+
+export function watchEntries(project: string, kind: EntryKind, done: (entries: Entry[]) => void, fail: Fail, part?: string) {
+  const items = collection(projectRef(project), kind)
+  const feed = part ? query(items, where('part', '==', part)) : query(items, orderBy('createdAt', 'desc'), limit(80))
+  return onSnapshot(feed, snapshot => done(snapshot.docs.map(row<Entry>)), fail)
+}
+
+export function addEntry(project: string, kind: EntryKind, author: string, fields: Partial<EntryFields>) {
+  return setDoc(doc(collection(projectRef(project), kind)), {
+    title: '', text: '', assignee: '', slides: '', position: 0, part: '', revision: '', paragraph: 0,
+    ...fields, author, createdAt: serverTimestamp(),
+  })
+}
+
+export function removeEntry(project: string, kind: EntryKind, id: string) {
+  return deleteDoc(doc(projectRef(project), kind, id))
+}
+
+export function watchChecklist(project: string, part: string, done: (items: ChecklistItem[]) => void, fail: Fail) {
+  return onSnapshot(query(collection(partRef(project, part), 'checklist'), orderBy('createdAt')),
+    snapshot => done(snapshot.docs.map(row<ChecklistItem>)), fail)
+}
+
+export function addChecklistItem(project: string, part: string, title: string) {
+  return setDoc(doc(collection(partRef(project, part), 'checklist')), { title, done: false, createdAt: serverTimestamp() })
+}
+
+export function setChecklistItem(project: string, part: string, item: string, done: boolean) {
+  return updateDoc(doc(partRef(project, part), 'checklist', item), { done })
+}
+
+export function removeChecklistItem(project: string, part: string, item: string) {
+  return deleteDoc(doc(partRef(project, part), 'checklist', item))
+}
+
+export async function assignMeetingTask(project: string, entry: Entry, title: string, assignee: string, due: string) {
+  const meeting = doc(projectRef(project), 'meetings', entry.id)
+  const task = doc(collection(projectRef(project), 'parts'))
+  return runTransaction(db(), async transaction => {
+    const snapshot = await transaction.get(meeting)
+    if (!snapshot.exists() || snapshot.data().part) throw new Error('This meeting note already has an action item or was removed.')
+    transaction.set(task, initialPart({ title, instructions: entry.text.slice(0, 3000), assignee, due }))
+    transaction.update(meeting, { part: task.id })
+    return task.id
+  })
+}
+
 export function reorderParts(project: Project, order: string[]) {
   return runTransaction(db(), async transaction => {
     const ref = projectRef(project.id)
@@ -174,7 +258,14 @@ export function watchSources(project: string, done: (sources: Source[]) => void,
   return onSnapshot(query(sourcesRef(project), orderBy('createdAt', 'desc')), value => done(value.docs.map(row<Source>)), fail)
 }
 
-export async function addSource(project: string, uid: string, fields: Pick<Source, 'title' | 'citation' | 'notes' | 'link' | 'part'>, file?: File) {
+export async function getSources(project: string) {
+  const snapshot = await getDocs(sourcesRef(project))
+  return snapshot.docs.map(row<Source>)
+}
+
+type SourceFields = Pick<Source, 'title' | 'citation' | 'notes' | 'link' | 'part' | 'apa'>
+
+export async function addSource(project: string, uid: string, fields: SourceFields, file?: File) {
   const pdf = await preparePdf(file)
   const ref = doc(sourcesRef(project))
   const batch = writeBatch(db())
@@ -183,6 +274,9 @@ export async function addSource(project: string, uid: string, fields: Pick<Sourc
   await batch.commit()
 }
 
+export function updateSource(project: string, id: string, fields: SourceFields) {
+  return updateDoc(doc(sourcesRef(project), id), fields)
+}
 export async function removeSource(project: string, source: Source) {
   const ref = doc(sourcesRef(project), source.id)
   const chunks = await getDocs(collection(ref, 'pdfChunks'))

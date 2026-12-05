@@ -10,9 +10,11 @@ service cloud.firestore {
     function member(id) { return signedIn() && exists(memberPath(id, request.auth.uid)); }
     function active(data) { return data.get('deletedAt', null) == null; }
     function activeMember(id) { return member(id) && active(get(projectPath(id)).data); }
+    function writable(data) { return active(data) && data.get('archivedAt', null) == null; }
+    function workingMember(id) { return activeMember(id) && writable(get(projectPath(id)).data); }
     function owner(id) { return signedIn() && get(projectPath(id)).data.ownerId == request.auth.uid; }
     function leader(id) {
-      return activeMember(id) && (owner(id) || get(projectPath(id)).data.get('coLeader', '') == request.auth.uid);
+      return workingMember(id) && (owner(id) || get(projectPath(id)).data.get('coLeader', '') == request.auth.uid);
     }
     function validOrder(value) { return value is list && value.size() <= 300; }
     function validPdf(data) {
@@ -44,12 +46,17 @@ service cloud.firestore {
         && code(request.resource.data.projectId) && timed(request.resource.data.createdAt)
         && getAfter(projectPath(request.resource.data.projectId)).data.ownerId == request.auth.uid
         && getAfter(projectPath(request.resource.data.projectId)).data.inviteCode == invite;
+      allow delete: if owner(resource.data.projectId)
+        && writable(get(projectPath(resource.data.projectId)).data)
+        && getAfter(projectPath(resource.data.projectId)).data.inviteCode != invite;
     }
     match /users/{uid}/projects/{id} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['joinedAt']) && timed(request.resource.data.joinedAt)
         && existsAfter(memberPath(id, uid));
+      allow delete: if owner(id) && writable(get(projectPath(id)).data) && uid != request.auth.uid
+        && !existsAfter(memberPath(id, uid));
     }
     match /projects/{id} {
       allow get: if member(id);
@@ -63,7 +70,13 @@ service cloud.firestore {
         && existsAfter(memberPath(id, request.auth.uid));
       allow update: if (owner(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt'])
           && (active(resource.data) ? timed(request.resource.data.deletedAt) : request.resource.data.deletedAt == null))
-        || (owner(id) && active(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coLeader'])
+        || (owner(id) && active(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt'])
+          && (resource.data.get('archivedAt', null) == null ? timed(request.resource.data.archivedAt) : request.resource.data.archivedAt == null))
+        || (owner(id) && writable(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteCode'])
+          && code(request.resource.data.inviteCode)
+          && getAfter(invitePath(request.resource.data.inviteCode)).data.projectId == id
+          && !existsAfter(invitePath(resource.data.inviteCode)))
+        || (owner(id) && writable(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coLeader'])
           && text(request.resource.data.coLeader, 128)
           && (request.resource.data.coLeader == '' || (request.resource.data.coLeader != request.auth.uid
             && exists(memberPath(id, request.resource.data.coLeader)))))
@@ -71,17 +84,49 @@ service cloud.firestore {
           && validOrder(request.resource.data.partOrder));
       match /members/{uid} {
         allow read: if activeMember(id);
+        allow get: if signedIn() && request.auth.uid == uid;
         allow create: if signedIn() && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['name', 'inviteCode', 'joinedAt'])
           && text(request.resource.data.name, 60) && request.resource.data.name.size() > 0
           && timed(request.resource.data.joinedAt) && code(request.resource.data.inviteCode)
           && getAfter(invitePath(request.resource.data.inviteCode)).data.projectId == id
-          && active(getAfter(projectPath(id)).data);
+          && writable(getAfter(projectPath(id)).data)
+          && getAfter(projectPath(id)).data.inviteCode == request.resource.data.inviteCode
+          && !exists(/databases/$(database)/documents/projects/$(id)/removedMembers/$(uid));
+        allow delete: if owner(id) && writable(get(projectPath(id)).data) && uid != request.auth.uid
+          && !existsAfter(/databases/$(database)/documents/users/$(uid)/projects/$(id))
+          && existsAfter(/databases/$(database)/documents/projects/$(id)/removedMembers/$(uid));
+      }
+      match /removedMembers/{uid} {
+        allow create: if owner(id) && writable(get(projectPath(id)).data) && uid != request.auth.uid
+          && request.resource.data.keys().hasOnly(['removedAt']) && timed(request.resource.data.removedAt)
+          && exists(memberPath(id, uid)) && !existsAfter(memberPath(id, uid));
+      }
+      match /{channel}/{entry} {
+        function entryChannel() { return channel in ['chat', 'defense', 'meetings', 'comments']; }
+        function validEntry(data) {
+          return data.keys().hasOnly(['title', 'text', 'assignee', 'slides', 'position', 'part', 'revision', 'paragraph', 'author', 'createdAt'])
+            && data.author == request.auth.uid && timed(data.createdAt)
+            && text(data.title, 160) && text(data.text, 3000) && text(data.slides, 100)
+            && text(data.assignee, 128) && (data.assignee == '' || exists(memberPath(id, data.assignee)))
+            && data.position is int && data.position >= 0 && data.position <= 999
+            && data.paragraph is int && data.paragraph >= 0 && data.paragraph <= 20000
+            && ((channel == 'comments' && data.text.size() > 0 && code(data.part) && code(data.revision)
+              && exists(revisionPath(id, data.part, data.revision)))
+              || (channel != 'comments' && data.part == '' && data.revision == ''
+              && (channel == 'chat' ? data.text.size() > 0 : data.title.size() > 0)));
+        }
+        allow read: if entryChannel() && activeMember(id);
+        allow create: if entryChannel() && workingMember(id) && validEntry(request.resource.data);
+        allow delete: if entryChannel() && workingMember(id) && (resource.data.author == request.auth.uid || leader(id));
+        allow update: if channel == 'meetings' && leader(id) && resource.data.part == ''
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['part'])
+          && code(request.resource.data.part) && existsAfter(partPath(id, request.resource.data.part));
       }
       match /parts/{part} {
         allow read: if activeMember(id);
         allow create: if signedIn()
-          && ((getAfter(projectPath(id)).data.ownerId == request.auth.uid && active(getAfter(projectPath(id)).data)) || leader(id))
+          && ((getAfter(projectPath(id)).data.ownerId == request.auth.uid && writable(getAfter(projectPath(id)).data)) || leader(id))
           && editFields(id, request.resource.data)
           && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
           && request.resource.data.status == 'To do' && request.resource.data.latest == ''
@@ -91,7 +136,7 @@ service cloud.firestore {
           return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
         }
         function assigned() {
-          return signedIn() && resource.data.assignee == request.auth.uid && activeMember(id);
+          return signedIn() && resource.data.assignee == request.auth.uid && workingMember(id);
         }
         function submitted() {
           let next = request.resource.data;
@@ -111,9 +156,19 @@ service cloud.firestore {
             (resource.data.status == 'To do' && request.resource.data.status == 'In progress' && changedOnly(['status']))
             || submitted()
           ));
+        match /checklist/{item} {
+          allow read: if activeMember(id);
+          allow create: if leader(id) && exists(partPath(id, part))
+            && request.resource.data.keys().hasOnly(['title', 'done', 'createdAt'])
+            && text(request.resource.data.title, 140) && request.resource.data.title.size() > 0
+            && request.resource.data.done == false && timed(request.resource.data.createdAt);
+          allow update: if (leader(id) || (workingMember(id) && get(partPath(id, part)).data.assignee == request.auth.uid))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']) && request.resource.data.done is bool;
+          allow delete: if leader(id);
+        }
         match /revisions/{revision} {
           allow read: if activeMember(id);
-          allow create: if activeMember(id) && get(partPath(id, part)).data.assignee == request.auth.uid
+          allow create: if workingMember(id) && get(partPath(id, part)).data.assignee == request.auth.uid
             && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt', 'pdf'])
             && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
             && text(request.resource.data.text, 20000) && text(request.resource.data.link, 2000)
@@ -124,27 +179,34 @@ service cloud.firestore {
             && getAfter(partPath(id, part)).data.version == request.resource.data.version;
           match /pdfChunks/{index} {
             allow get: if activeMember(id);
-            allow create: if activeMember(id) && index.matches('^[0-9]$') && validChunk(revisionPath(id, part, revision), index);
+            allow create: if workingMember(id) && index.matches('^[0-9]$') && validChunk(revisionPath(id, part, revision), index);
           }
         }
       }
       match /sources/{source} {
         function canRemove() {
-          return activeMember(id) && (leader(id) || get(sourcePath(id, source)).data.author == request.auth.uid);
+          return workingMember(id) && (leader(id) || get(sourcePath(id, source)).data.author == request.auth.uid);
+        }
+        function validSource(data) {
+          return text(data.title, 160) && data.title.size() > 0
+            && text(data.citation, 1500) && text(data.notes, 3000)
+            && text(data.link, 2000) && https(data.link)
+            && (data.part == '' || (code(data.part) && exists(partPath(id, data.part))))
+            && (!('apa' in data) || (data.apa is map && data.apa.keys().hasOnly(['creators', 'year', 'publisher'])
+              && text(data.apa.creators, 240) && text(data.apa.publisher, 160) && text(data.apa.year, 4)
+              && (data.apa.year == '' || data.apa.year.matches('^[0-9]{4}$'))));
         }
         allow read: if activeMember(id);
-        allow create: if activeMember(id)
-          && request.resource.data.keys().hasOnly(['author', 'title', 'citation', 'notes', 'link', 'part', 'createdAt', 'pdf'])
+        allow create: if workingMember(id)
+          && request.resource.data.keys().hasOnly(['author', 'title', 'citation', 'notes', 'link', 'part', 'createdAt', 'pdf', 'apa'])
           && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
-          && text(request.resource.data.title, 160) && request.resource.data.title.size() > 0
-          && text(request.resource.data.citation, 1500) && text(request.resource.data.notes, 3000)
-          && text(request.resource.data.link, 2000) && https(request.resource.data.link)
-          && (request.resource.data.part == '' || (code(request.resource.data.part) && exists(partPath(id, request.resource.data.part))))
-          && validPdf(request.resource.data);
+          && validSource(request.resource.data) && validPdf(request.resource.data);
+        allow update: if canRemove() && validSource(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'citation', 'notes', 'link', 'part', 'apa']);
         allow delete: if canRemove();
         match /pdfChunks/{index} {
           allow read: if activeMember(id);
-          allow create: if activeMember(id) && index.matches('^[0-9]$') && validChunk(sourcePath(id, source), index);
+          allow create: if workingMember(id) && index.matches('^[0-9]$') && validChunk(sourcePath(id, source), index);
           allow delete: if canRemove() && !existsAfter(sourcePath(id, source));
         }
       }

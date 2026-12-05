@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Trash2, UserRound, Users } from 'lucide-react'
+import { Archive, ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Trash2, UserRound, Users } from 'lucide-react'
 import {
-  getRevision, reviewPart, savePart, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
+  getRevision, getSources, resetInvite, reviewPart, savePart, setProjectArchived, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
   type Member, type Part, type Project, type Revision, type Status,
 } from './data'
 import { ActionForm, errorMessage, Modal, required, safeDraftLink, StatusBadge, value } from './ui'
 import { PartOrder, PdfInput, PdfPreview, ProjectMembers, selectedPdf, SharedSources, VersionCompare } from './ResearchTools'
 import type { PdfAttachment } from './data'
+import { Checklist, Collaboration, ParagraphComments, ProjectNotifications, type CollaborationView } from './Collaboration'
+import { readLocal, writeLocal } from './Settings'
+import { referenceList } from './citations'
+import type { SubmissionOptions } from './wordExport'
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const isoDay = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n, i) => i === 0 ? n : String(n).padStart(2, '0')).join('-')
@@ -32,13 +36,15 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
   const [detailOpen, setDetailOpen] = useState(false)
   const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
-  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | null>(null)
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | 'archive' | 'submission' | null>(null)
+  const [view, setView] = useState<'parts' | CollaborationView>('parts')
   const [message, setMessage] = useState('')
   const [exporting, setExporting] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLElement>(null)
   const owner = project.ownerId === uid
-  const leader = owner || project.coLeader === uid
+  const writable = !project.archivedAt
+  const leader = writable && (owner || project.coLeader === uid)
   const rank = new Map(project.partOrder?.map((id, index) => [id, index]))
   const ordered = parts?.slice().sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
   const approved = ordered?.filter(part => part.status === 'Approved') ?? []
@@ -57,6 +63,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
   }, [project.id])
 
   function openPart(id: string) {
+    setView('parts')
     setSelected(id)
     setDetailOpen(true)
     if (matchMedia('(max-width: 1024px)').matches) {
@@ -65,6 +72,12 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
         detail.current?.scrollIntoView({ block: 'start' })
       })
     }
+  }
+
+  function openUnfiltered(id: string) {
+    setFilter('all')
+    setMineOnly(false)
+    openPart(id)
   }
 
   function backToParts() {
@@ -76,37 +89,44 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
     })
   }
 
-  async function exportApproved() {
+  async function exportApproved(options?: Omit<SubmissionOptions, 'references'> & { includeReferences: boolean }) {
     setExporting(true)
     setMessage('')
     try {
-      const [{ exportWord }, chapters] = await Promise.all([
+      const [{ exportWord }, chapters, sources] = await Promise.all([
         import('./wordExport'),
         Promise.all(approved.map(async part => ({ name: part.title, draft: await getRevision(project.id, part) }))),
+        options?.includeReferences ? getSources(project.id) : [],
       ])
-      const url = URL.createObjectURL(await exportWord(project.title, chapters))
+      const url = URL.createObjectURL(await exportWord(project.title, chapters, options && { ...options, references: referenceList(sources) }))
       const link = document.createElement('a')
       link.href = url
-      link.download = 'partpile-approved-drafts.docx'
+      link.download = options ? 'partpile-final-submission.docx' : 'partpile-approved-drafts.docx'
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-    } catch (error) { setMessage(errorMessage(error)) }
+    } catch (error) {
+      if (options) throw error
+      setMessage(errorMessage(error))
+    }
     finally { setExporting(false) }
   }
 
-  return <div className="project-view" data-part-open={showingDetail}>
+  return <div className="project-view" data-part-open={view === 'parts' && showingDetail}>
     <div className="project-overview glass">
       <header className="project-head">
         <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
         <div className="button-row">
           <button className="button secondary" onClick={() => setModal('deadlines')}><CalendarDays size={17} /> Deadlines</button>
           <button className="button secondary" onClick={() => setModal('sources')}><FileText size={17} /> Sources</button>
+          <ProjectNotifications project={project.id} uid={uid} parts={ordered ?? []} leader={leader} openPart={openUnfiltered} />
           <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
-          {owner && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
+          {owner && writable && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
           {leader && <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>}
           {owner && <button className="icon-button" type="button" title="Delete project" aria-label="Delete project" onClick={() => setModal('delete')}><Trash2 size={17} /></button>}
+          {owner && <button className="button secondary" onClick={() => setModal('archive')}><Archive size={16} /> {writable ? 'Archive' : 'Unarchive'}</button>}
         </div>
       </header>
+      {!writable && <p className="archive-note">Archived · Read only</p>}
       {parts && parts.length > 0 && <div className="progress-row">
         <span>{approved.length} of {parts.length} parts approved</span>
         <progress max={parts.length} value={approved.length} aria-label="Approved research parts" />
@@ -116,8 +136,15 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
           onClick={() => setModal('deadlines')}>{entries.length} {title.toLowerCase()}</button>)}
       </div>}
     </div>
+    <nav className="project-sections glass" aria-label="Project sections">
+      {([
+        ['parts', 'Research parts'], ['chat', 'Chat'], ['defense', 'Defense'], ['meetings', 'Meetings'],
+      ] as const).map(([id, label]) => <button key={id} aria-pressed={id === view}
+        onClick={() => { setView(id); setDetailOpen(false) }}>{label}</button>)}
+    </nav>
     {message && <p className="error" role="alert">{message}</p>}
-    <div className="board" data-detail={Boolean(active)}>
+    {view !== 'parts' ? <Collaboration key={view} project={project.id} uid={uid} view={view} members={members}
+      writable={writable} leader={leader} openPart={openUnfiltered} /> : <div className="board" data-detail={Boolean(active)}>
       <section className="parts glass" aria-label="Research parts" ref={list}>
         <header className="parts-head">
           <h2>Research parts</h2>
@@ -151,13 +178,36 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
               </li>
             })}</ul>
           </div>}
-        {!!approved.length && <button className="button secondary export" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> {exporting ? 'Preparing Word file…' : 'Export approved parts to Word'}</button>}
+        {!!approved.length && <div className="button-row export">
+          <button className="button secondary" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> Export approved parts to Word</button>
+          <button className="button secondary" disabled={exporting} onClick={() => setModal('submission')}>Build final submission</button>
+        </div>}
       </section>
       {active && <div className="detail-slot" ref={detail} tabIndex={-1} role="group" aria-label={active.title + ' details'}>
         <button className="button secondary detail-back" onClick={backToParts}><ArrowLeft size={17} /> Back to research parts</button>
-        <PartDetail key={active.id} project={project.id} part={active} uid={uid} leader={leader} members={members} onEdit={() => setModal('edit')} />
+        <PartDetail key={active.id} project={project.id} part={active} uid={uid} leader={leader} writable={writable} members={members} onEdit={() => setModal('edit')} />
       </div>}
-    </div>
+    </div>}
+    {modal === 'submission' && <Modal title="Build final submission" onClose={() => setModal(null)}>
+      <ActionForm label="Download Word file" run={async data => {
+        await exportApproved({ school: value(data, 'school'), authors: value(data, 'authors'), course: value(data, 'course'),
+          date: value(data, 'date'), includeReferences: data.has('references') })
+        setModal(null)
+      }}>
+        <p className="tool-hint">Includes {approved.length} approved parts in project order. Open the file in Word and update the table of contents to fill in the page numbers.</p>
+        <label>School<input name="school" maxLength={160} /></label>
+        <label>Authors<input name="authors" maxLength={240} /></label>
+        <label>Class or course<input name="course" maxLength={160} /></label>
+        <label>Submission date<input name="date" type="date" /></label>
+        <label className="check-label"><input name="references" type="checkbox" defaultChecked /> Add references from shared sources</label>
+      </ActionForm>
+    </Modal>}
+    {owner && modal === 'archive' && <Modal title={writable ? 'Archive project?' : 'Unarchive project?'} onClose={() => setModal(null)}>
+      <ActionForm label={writable ? 'Archive project' : 'Unarchive project'} run={async () => {
+        await setProjectArchived(project.id, writable)
+        setModal(null)
+      }}><p>{writable ? 'Groupmates can still read and export the project. Editing pauses until you unarchive it.' : 'Groupmates will be able to edit and post again.'}</p></ActionForm>
+    </Modal>}
     {modal === 'invite' && <Invite project={project} close={() => setModal(null)} />}
     {owner && modal === 'delete' && <Modal title="Delete project?" onClose={() => setModal(null)}>
       <ActionForm label="Move to Trash" danger run={async () => { await setProjectDeleted(project.id, true); setModal(null) }}>
@@ -165,14 +215,12 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
         <button className="button secondary" type="button" onClick={() => setModal(null)}>Cancel</button>
       </ActionForm>
     </Modal>}
-    {modal === 'members' && <ProjectMembers project={project} members={members} owner={owner} close={() => setModal(null)} />}
-    {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} close={() => setModal(null)} />}
+    {modal === 'members' && <ProjectMembers project={project} members={members} owner={owner && writable} close={() => setModal(null)} />}
+    {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} writable={writable} close={() => setModal(null)} />}
     {modal === 'order' && ordered && <PartOrder key={(project.partOrder ?? []).join(',')} project={project} parts={ordered} close={() => setModal(null)} />}
     {modal === 'deadlines' && <Deadlines groups={deadlines} close={() => setModal(null)} open={id => {
       setModal(null)
-      setFilter('all')
-      setMineOnly(false)
-      openPart(id)
+      openUnfiltered(id)
     }} />}
     {(modal === 'new' || (modal === 'edit' && active)) && <Modal title={modal === 'new' ? 'New research part' : 'Edit research part'} onClose={() => setModal(null)}>
       <PartForm project={project.id} part={modal === 'edit' ? active : undefined} members={members} close={() => setModal(null)} />
@@ -203,9 +251,10 @@ function formatDue(value: string) {
 function Invite({ project, close }: { project: Project; close: () => void }) {
   const [copied, setCopied] = useState(false)
   const [message, setMessage] = useState('')
+  const [resetting, setResetting] = useState(false)
   const url = new URL(location.pathname, location.origin)
   url.searchParams.set('join', project.inviteCode)
-  return <Modal title="Invite groupmates" onClose={close}>
+  return <><Modal title="Invite groupmates" onClose={close}>
     <div className="modal-content">
       <p>Anyone with this link can join after signing in. Share it with your groupmates.</p>
       <label>Invite link<input readOnly value={url.href} onFocus={event => event.currentTarget.select()} /></label>
@@ -213,9 +262,19 @@ function Invite({ project, close }: { project: Project; close: () => void }) {
         try { await navigator.clipboard.writeText(url.href); setCopied(true); setMessage('') }
         catch { setMessage('Select the link above to copy it manually.') }
       }}><Clipboard size={16} /> {copied ? 'Link copied' : 'Copy invite link'}</button>
+      <button className="button secondary" onClick={() => setResetting(true)}>Reset invite link</button>
       {message && <p role="status">{message}</p>}
     </div>
   </Modal>
+    {resetting && <Modal title="Reset invite link?" onClose={() => setResetting(false)}>
+      <ActionForm label="Reset invite link" run={async () => {
+        await resetInvite(project)
+        setCopied(false)
+        setMessage('Invite reset. Copy the new link to share it.')
+        setResetting(false)
+      }}><p>The old link will stop working. Current members will keep their access.</p></ActionForm>
+    </Modal>}
+  </>
 }
 
 function PartForm({ project, part, members, close }: { project: string; part?: Part; members: Member[]; close: () => void }) {
@@ -234,8 +293,8 @@ function PartForm({ project, part, members, close }: { project: string; part?: P
   </ActionForm>
 }
 
-function PartDetail({ project, part, uid, leader, members, onEdit }: {
-  project: string; part: Part; uid: string; leader: boolean; members: Member[]; onEdit: () => void;
+function PartDetail({ project, part, uid, leader, writable, members, onEdit }: {
+  project: string; part: Part; uid: string; leader: boolean; writable: boolean; members: Member[]; onEdit: () => void;
 }) {
   const [versions, setVersions] = useState<Revision[]>([])
   const [mode, setMode] = useState<'submit' | 'revision' | null>(null)
@@ -246,7 +305,7 @@ function PartDetail({ project, part, uid, leader, members, onEdit }: {
   const [compareVersion, setCompareVersion] = useState('')
   const latest = versions.find(version => version.id === part.latest)
   const comparison = versions.find(version => version.id === compareVersion && version.id !== part.latest)
-  const mine = part.assignee === uid
+  const mine = writable && part.assignee === uid
   const date = formatDue(part.due)
   const assignee = members.find(member => member.id === part.assignee)?.name
   function viewPdf(version: Revision) {
@@ -270,14 +329,19 @@ function PartDetail({ project, part, uid, leader, members, onEdit }: {
       <StatusBadge status={part.status} />
     </div>
     {part.instructions && <div className="instructions"><h3>Instructions</h3><p>{part.instructions}</p></div>}
+    <Checklist project={project} part={part.id} leader={leader} canCheck={leader || mine} />
     <div className="draft-panel">
       <div className="draft-heading"><h3>Draft</h3>{latest && <span className="version">Version {latest.version}</span>}</div>
-      {latest ? <Draft version={latest} viewPdf={viewPdf} /> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
+      {latest ? <Draft version={latest} viewPdf={viewPdf}>
+        <ParagraphComments key={latest.id} project={project} part={part.id} draft={latest} uid={uid} members={members} writable={writable} />
+      </Draft> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
     </div>
     {part.feedback && <div className="feedback"><h3>Review feedback</h3><p>{part.feedback}</p></div>}
     {versions.length > 1 && <details className="history"><summary>Previous versions ({versions.length - 1})</summary>
       {versions.filter(version => version.id !== part.latest).map(version => <div key={version.id}>
-        <h3>Version {version.version}</h3><Draft version={version} viewPdf={viewPdf} />
+        <h3>Version {version.version}</h3><Draft version={version} viewPdf={viewPdf}>
+          <ParagraphComments project={project} part={part.id} draft={version} uid={uid} members={members} writable={writable} />
+        </Draft>
         <button className="button secondary" onClick={() => setCompareVersion(version.id)}>Compare with latest</button>
       </div>)}
     </details>}
@@ -293,22 +357,7 @@ function PartDetail({ project, part, uid, leader, members, onEdit }: {
         <button className="button primary" disabled={busy || !latest} onClick={() => void act(() => reviewPart(project, part.id, part.latest, 'Approved', ''))}><Check size={17} /> Approve</button>
       </>}
     </div>
-    {mode === 'submit' && <Modal title="Submit draft" onClose={() => setMode(null)}>
-      <ActionForm label="Submit for review" run={async data => {
-        const text = value(data, 'text')
-        const entered = value(data, 'link')
-        const link = entered ? safeDraftLink(entered) : ''
-        if (entered && !link) throw new Error('Use an HTTPS link to your draft.')
-        const file = selectedPdf(data)
-        if (!text && !link && !file) throw new Error('Enter draft text, add a link, or attach a PDF.')
-        await submitPart(project, part.id, uid, text, link, file)
-        setMode(null)
-      }}>
-        <label>Draft text<textarea name="text" rows={7} maxLength={20000} defaultValue={latest?.text} /></label>
-        <label>Google Docs or other HTTPS link<input name="link" type="url" maxLength={2000} defaultValue={latest?.link} placeholder="https://docs.google.com/…" /></label>
-        <PdfInput />
-      </ActionForm>
-    </Modal>}
+    {mine && mode === 'submit' && <DraftForm project={project} part={part.id} uid={uid} latest={latest} close={() => setMode(null)} />}
     {mode === 'revision' && <Modal title="Request revision" onClose={() => setMode(null)}>
       <ActionForm label="Send feedback" run={async data => {
         await reviewPart(project, part.id, reviewedDraft, 'Needs revision', required(data, 'feedback', 'feedback'))
@@ -322,10 +371,40 @@ function PartDetail({ project, part, uid, leader, members, onEdit }: {
   </section>
 }
 
-function Draft({ version, viewPdf }: { version: Revision; viewPdf: (version: Revision) => void }) {
+function DraftForm({ project, part, uid, latest, close }: { project: string; part: string; uid: string; latest?: Revision; close: () => void }) {
+  const key = ['partpile-draft', uid, project, part].join(':')
+  const [draft, setDraft] = useState(() => readLocal<{ text: string; link: string } | null>(key, null) ??
+    { text: latest?.text ?? '', link: latest?.link ?? '' })
+  const [saved, setSaved] = useState<boolean>()
+  function save(field: 'text' | 'link', input: string) {
+    const next = { ...draft, [field]: input }
+    setDraft(next)
+    setSaved(writeLocal(key, next))
+  }
+  return <Modal title="Submit draft" onClose={close}>
+    <ActionForm label="Submit for review" run={async data => {
+      const text = draft.text.trim()
+      const entered = draft.link.trim()
+      const link = entered ? safeDraftLink(entered) : ''
+      if (entered && !link) throw new Error('Use an HTTPS link to your draft.')
+      const file = selectedPdf(data)
+      if (!text && !link && !file) throw new Error('Enter draft text, add a link, or attach a PDF.')
+      await submitPart(project, part, uid, text, link, file)
+      writeLocal(key, null)
+      close()
+    }}>
+      <label>Draft text<textarea rows={7} maxLength={20000} value={draft.text} onChange={event => save('text', event.target.value)} /></label>
+      <label>Google Docs or other HTTPS link<input type="url" maxLength={2000} value={draft.link} onChange={event => save('link', event.target.value)} placeholder="https://docs.google.com/…" /></label>
+      <PdfInput />
+      <p className="tool-hint" role="status">{saved === false ? 'This browser could not autosave. Copy your text before closing.' : saved ? 'Draft text and link saved on this device.' : 'Draft text and links autosave on this device. Choose your PDF again when you return.'}</p>
+    </ActionForm>
+  </Modal>
+}
+
+function Draft({ version, viewPdf, children }: { version: Revision; viewPdf: (version: Revision) => void; children: React.ReactNode }) {
   const link = safeDraftLink(version.link)
   return <div className="draft">
-    {version.text && <p>{version.text}</p>}
+    {children}
     {link && <a href={link} target="_blank" rel="noreferrer">Open draft link <ExternalLink size={14} /></a>}
     {version.pdf && <button className="button secondary draft-pdf" onClick={() => viewPdf(version)}><FileText size={16} /> View PDF <span>{version.pdf.name}</span></button>}
   </div>

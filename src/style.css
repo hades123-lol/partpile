@@ -259,3 +259,90 @@ textarea { resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+.project-sections { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px; justify-self: start; }
+.project-sections button, .sign-in-links button {
+  border: 0; border-radius: 12px; padding: 7px 12px; background: transparent; color: var(--muted);
+  font-weight: 780; font-size: .85rem; min-height: 42px;
+}
+.project-sections button[aria-pressed="true"], .project-sections button:hover { color: var(--ink); background: var(--selected); }
+.sign-in-links { display: flex; flex-wrap: wrap; gap: 4px; margin-inline: -8px; }
+.sign-in-links button { text-decoration: underline; text-underline-offset: 3px; }
+.help-content section { display: grid; gap: 5px; }
+.help-content ol { display: grid; gap: 9px; margin: 0; padding-inline-start: 21px; }
+.archived-label { display: block; color: var(--muted); }
+.archive-note { color: var(--muted); margin-top: 10px; font-size: .87rem; font-weight: 750; }
+.member-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.collab-panel { display: grid; gap: 13px; min-width: 0; padding: clamp(14px, 2vw, 24px); }
+.collab-panel > header { flex-wrap: wrap; }
+.collab-feed, .chat-feed { display: grid; gap: 9px; align-content: start; }
+.chat-feed { max-height: min(52dvh, 490px); overflow: auto; padding: 6px; overscroll-behavior: contain; }
+.chat-message, .collab-entry { display: grid; gap: 5px; min-width: 0; border: 1px solid var(--line); background: var(--paper); border-radius: 13px; padding: 10px 13px; }
+.chat-message { justify-self: start; max-width: min(680px, 94%); }
+.chat-message[data-own="true"] { justify-self: end; background: var(--selected); }
+.entry-header { display: flex; justify-content: space-between; align-items: start; gap: 8px; overflow-wrap: anywhere; }
+.entry-header time { margin-left: 8px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.entry-header .entry-remove { width: 29px; height: 29px; }
+.entry-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-composer fieldset { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.chat-composer .error { grid-column: 1 / -1; }
+.collab-entry > .button, .paragraph-line > .button { justify-self: start; }
+.tool-section, .comment-thread { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.tool-section .parts-head { flex-wrap: wrap; }
+.checklist-line { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.checklist-line label, .check-label { display: flex; align-items: center; gap: 9px; overflow-wrap: anywhere; }
+input[type="checkbox"] { width: 17px; min-height: 17px; flex: none; accent-color: var(--accent); }
+.notification-row span { display: grid; }
+.notification-row small { color: var(--muted); }
+.notification-count { color: var(--ink); background: var(--selected); border-radius: 12px; padding: 0 6px; }
+.paragraphs, .paragraph-line { display: grid; gap: 8px; min-width: 0; }
+.paragraph-line + .paragraph-line { border-top: 1px solid var(--line); padding-top: 8px; }
+.form-columns { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: 8px; }
+.visually-hidden { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
+
+:root[data-theme="dark"] { color-scheme: dark; --logo-filter: brightness(0) invert(.94); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { color-scheme: dark; --logo-filter: brightness(0) invert(.94); }
+}
+:root {
+  --ink: light-dark(#111a39, #eef1ff);
+  --muted: light-dark(#46536f, #b9c3de);
+  --line: light-dark(#cbd3e8, #43516d);
+  --paper: light-dark(#fff, #202a42);
+  --selected: light-dark(#e6e6fc, #363c68);
+  --glass: linear-gradient(135deg, light-dark(#ffffffb8, #29334deb), light-dark(#ffffff5c, #202a41db) 76%);
+  --rim: light-dark(#ffffffd9, #566389);
+  --glass-shadow: 0 14px 40px -25px light-dark(#374b8e92, #060b1f);
+  color: var(--ink);
+  background: light-dark(#e8eaff, #141b2e);
+}
+body {
+  background-image:
+    radial-gradient(ellipse at 100% 8%, light-dark(#b9efe9, #263d55) 0%, transparent 42%),
+    radial-gradient(ellipse at 6% 95%, light-dark(#b7eee5, #1e4149) 0%, transparent 37%),
+    radial-gradient(ellipse at 58% -10%, light-dark(#c7c8f9, #3b3065) 0%, transparent 56%),
+    linear-gradient(154deg, light-dark(#e6e3fc, #1e233e) 4%, light-dark(#e9f1ff, #141c30) 60%, light-dark(#d5e0fa, #171e36) 100%);
+}
+.app-header, .login, dialog.project-drawer { background: var(--glass); }
+.logo { filter: var(--logo-filter, none); }
+dialog, .account-menu { background: var(--paper); }
+.button:not(.primary):not(.danger):not(.google-sign-in), .icon-button, input, textarea, select {
+  background: light-dark(#f8faff, #25314b); border-color: var(--line); color: var(--ink);
+}
+.button:not(.primary):not(.danger):not(.google-sign-in), .icon-button { box-shadow: none; }
+.button.secondary:hover:enabled, .icon-button:hover:enabled { background: var(--selected); }
+.project-tab:hover, .project-tab[aria-current], .part-row:hover, .part-row[aria-pressed="true"], .segment button[aria-pressed="true"] {
+  color: var(--ink); background: var(--selected); box-shadow: none;
+}
+.project-tab svg, .part-name svg, a, .history summary { color: light-dark(#36356e, #b6baff); }
+.navigator-toggle.icon-button { color: light-dark(#2f2b92, #c9cbff); }
+.part-row, .segment, .empty { color: var(--ink); background: light-dark(#ffffff75, #1e2942); border-color: var(--line); }
+.draft-panel, .history > div, .instructions p, .feedback, .version-text {
+  color: var(--ink); background: var(--paper); border-color: var(--line);
+}
+.version { border-color: var(--line); }
+input::placeholder, textarea::placeholder { color: var(--muted); }
+progress { background: light-dark(#cbd5ed, #435274); }
+@media (max-width: 650px) {
+  .project-sections { display: grid; grid-template-columns: 1.35fr repeat(3, minmax(0, 1fr)); width: 100%; gap: 3px; }
+  .project-sections button { padding-inline: 4px; font-size: .78rem; }
+}

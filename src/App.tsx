@@ -1,24 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
-import { ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Trash2, X } from 'lucide-react'
-import { auth, createProject, joinProject, setProjectDeleted, watchProject, watchProjects, type Project } from './data'
+import { Archive, ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Settings, Trash2, X } from 'lucide-react'
+import { auth, createProject, joinProject, setProjectDeleted, watchMembership, watchProject, watchProjects, type Project } from './data'
 import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
 import { ProjectBoard } from './ProjectBoard'
+import { SettingsPanel, useTheme, type InfoPanel } from './Settings'
 
 const pendingInvite = new URLSearchParams(location.search).get('join') ?? ''
 
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(auth ? undefined : null)
+  const [info, setInfo] = useState<InfoPanel | null>(null)
+  const theme = useTheme()
   useEffect(() => auth ? onAuthStateChanged(auth, setUser) : undefined, [])
   if (!auth) return <main className="login glass">
     <Logo /><h1>Set up Partpile</h1><p>Connect Firebase to enable sign-in and shared research projects.</p>
   </main>
   if (user === undefined) return <main className="login glass"><Logo /><p role="status">Opening Partpile…</p></main>
-  if (!user) return <SignIn />
-  return <Workspace key={user.uid} user={user} />
+  return <>
+    {user ? <Workspace key={user.uid} user={user} onSettings={() => setInfo('settings')} /> : <SignIn onInfo={setInfo} />}
+    {info && <SettingsPanel key={info} panel={info} onPanel={setInfo} {...theme} />}
+  </>
 }
 
-function SignIn() {
+function SignIn({ onInfo }: { onInfo: (panel: InfoPanel) => void }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
 
@@ -52,12 +57,17 @@ function SignIn() {
       {busy ? 'Waiting for Google…' : 'Continue with Google'}
     </button>
     {message && <p className="error" role="alert">{message}</p>}
+    <nav className="sign-in-links" aria-label="About Partpile">
+      <button onClick={() => onInfo('guide')}>How to use</button>
+      <button onClick={() => onInfo('privacy')}>Privacy Policy</button>
+    </nav>
   </main>
 }
 
-function Workspace({ user }: { user: User }) {
+function Workspace({ user, onSettings }: { user: User; onSettings: () => void }) {
   const [ids, setIds] = useState<string[]>()
   const [projects, setProjects] = useState<Record<string, Project | null>>({})
+  const [revoked, setRevoked] = useState<string[]>([])
   const [selected, setSelected] = useState('')
   const [message, setMessage] = useState('')
   const [modal, setModal] = useState<'new' | 'join' | 'trash' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
@@ -65,19 +75,27 @@ function Workspace({ user }: { user: User }) {
   const [navigatorOpen, setNavigatorOpen] = useState(false)
   const navigator = useRef<HTMLDialogElement>(null)
   const projectMenu = useRef<HTMLButtonElement>(null)
-  const visibleIds = ids?.filter(id => projects[id] !== null && !projects[id]?.deletedAt) ?? []
+  const availableIds = ids?.filter(id => !revoked.includes(id) && projects[id] !== null && !projects[id]?.deletedAt) ?? []
+  const visibleIds = availableIds.filter(id => !projects[id]?.archivedAt)
+  const archivedIds = availableIds.filter(id => projects[id]?.archivedAt)
   const trash = (ids ?? []).flatMap(id => {
     const item = projects[id]
     return item?.deletedAt && item.ownerId === user.uid ? [item] : []
   })
-  const active = visibleIds.includes(selected) ? selected : visibleIds[0] ?? ''
+  const active = availableIds.includes(selected) ? selected : visibleIds[0] ?? archivedIds[0] ?? ''
   const project = projects[active]
 
   useEffect(() => watchProjects(user.uid, setIds, error => setMessage(errorMessage(error))), [user.uid])
+  useEffect(() => active ? watchMembership(active, user.uid, () => {
+    setRevoked(current => current.includes(active) ? current : [...current, active])
+  }, error => setMessage(errorMessage(error))) : undefined, [active, user.uid])
   useEffect(() => {
     const watchers = ids?.map(id => watchProject(id, item => {
       setProjects(current => ({ ...current, [id]: item }))
-    }, error => setMessage(errorMessage(error))))
+    }, error => {
+      if ('code' in error && error.code === 'permission-denied') setProjects(current => ({ ...current, [id]: null }))
+      else setMessage(errorMessage(error))
+    }))
     return () => watchers?.forEach(stop => stop())
   }, [ids])
 
@@ -103,6 +121,7 @@ function Workspace({ user }: { user: User }) {
       <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
       {profile && <div className="account-menu">
         <span>{user.displayName || user.email}</span>
+        <button className="button secondary" onClick={() => { setProfile(false); onSettings() }}><Settings size={16} /> Settings</button>
         <button className="button secondary" onClick={() => { if (auth) void signOut(auth).catch(error => setMessage(errorMessage(error))) }}><LogOut size={16} /> Sign out</button>
       </div>}
     </header>
@@ -134,13 +153,15 @@ function Workspace({ user }: { user: User }) {
         </header>
         <nav className="project-nav" aria-label="Your projects">
           <ul className="project-list" role="list">
-            {visibleIds.map(id => projects[id] && <li key={id}>
+            {[...visibleIds, ...archivedIds].map(id => projects[id] && <li key={id}>
               <button className="project-tab" aria-current={active === id ? 'page' : undefined}
                 onClick={() => {
                   setSelected(id)
                   navigator.current?.close()
                   projectMenu.current?.focus({ preventScroll: true })
-                }}><FileText size={17} aria-hidden="true" /> <span>{projects[id]?.title}</span></button>
+                }}>{projects[id]?.archivedAt ? <Archive size={17} aria-hidden="true" /> : <FileText size={17} aria-hidden="true" />}
+                  <span>{projects[id]?.title}{projects[id]?.archivedAt && <small className="archived-label">Archived</small>}</span>
+                </button>
             </li>)}
           </ul>
         </nav>
@@ -155,6 +176,9 @@ function Workspace({ user }: { user: User }) {
             navigator.current?.close()
             setModal('trash')
           }}><Trash2 size={17} aria-hidden="true" /> Trash ({trash.length})</button>}
+          <button className="button secondary trash-button" type="button" onClick={() => { navigator.current?.close(); onSettings() }}>
+            <Settings size={17} aria-hidden="true" /> Settings
+          </button>
         </div>
       </div>
     </dialog>
