@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bell, Check, MessageSquare, Plus, Trash2 } from 'lucide-react'
-import { addChecklistItem, addEntry, assignMeetingTask, removeChecklistItem, removeEntry, setChecklistItem, watchChecklist, watchEntries, type ChecklistItem, type Entry, type EntryKind, type Member, type Part, type Revision } from './data'
+import { Bell, Check, MessageSquare, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
+import { addChecklistItem, addEntry, assignMeetingTask, getEntry, isAssigned, pinMessage, removeChecklistItem, removeEntry, setChecklistItem, watchChecklist, watchEntries, watchPinned, type ChecklistItem, type Entry, type EntryKind, type Member, type Part, type Revision } from './data'
 import { readLocal, writeLocal } from './Settings'
 import { ActionForm, errorMessage, Modal, required, value } from './ui'
 
@@ -16,12 +16,14 @@ function person(members: Member[], uid: string) {
 }
 
 export type CollaborationView = 'chat' | 'defense' | 'meetings'
-export function Collaboration({ project, uid, view, members, writable, leader, openPart }: {
-  project: string; uid: string; view: CollaborationView; members: Member[]; writable: boolean; leader: boolean; openPart: (id: string) => void
+export function Collaboration({ project, uid, view, members, writable, leader, openPart, highlight }: {
+  project: string; uid: string; view: CollaborationView; members: Member[]; writable: boolean; leader: boolean; openPart: (id: string) => void; highlight?: string
 }) {
   const { entries, message, setMessage } = useEntries(project, view)
   const [adding, setAdding] = useState(false)
   const [task, setTask] = useState<Entry>()
+  const [pinned, setPinned] = useState<Entry[]>([])
+  const [matched, setMatched] = useState<Entry>()
   const chat = view === 'chat'
   const defense = view === 'defense'
   const feed = useRef<HTMLDivElement>(null)
@@ -31,6 +33,17 @@ export function Collaboration({ project, uid, view, members, writable, leader, o
   useEffect(() => {
     if (chat && feed.current && followChat.current) feed.current.scrollTop = feed.current.scrollHeight
   }, [chat, entries])
+  useEffect(() => chat ? watchPinned(project, setPinned, error => setMessage(errorMessage(error))) : undefined, [chat, project, setMessage])
+  useEffect(() => {
+    if (!highlight) return
+    let active = true
+    void getEntry(project, view, highlight).then(item => { if (active) setMatched(item) })
+      .catch(error => { if (active) setMessage(errorMessage(error)) })
+    return () => { active = false }
+  }, [project, view, highlight, setMessage])
+  function togglePin(entry: Entry) {
+    void pinMessage(project, entry.id, !entry.pinned).catch(error => setMessage(errorMessage(error)))
+  }
 
   return <section className="collab-panel glass" aria-label={chat ? 'Project chat' : defense ? 'Defense plan' : 'Meeting notes'}>
     <header className="parts-head">
@@ -38,6 +51,18 @@ export function Collaboration({ project, uid, view, members, writable, leader, o
       {!chat && writable && <button className="button primary" onClick={() => setAdding(true)}><Plus size={16} /> {defense ? 'Add speaking slot' : 'Add meeting note'}</button>}
     </header>
     {message && <p className="error" role="alert">{message}</p>}
+    {matched?.id === highlight && matched && <article className="collab-entry">
+      <h3>{chat ? 'Matched message' : matched.title}</h3><p className="entry-text">{matched.text}</p>
+    </article>}
+    {chat && pinned.length > 0 && <details className="tool-section pinned-messages" open>
+      <summary>Pinned messages ({pinned.length})</summary>
+      {pinned.map(entry => <article key={entry.id} className="collab-entry">
+        <div className="entry-header"><strong>{person(members, entry.author)}</strong>
+          {leader && <button className="icon-button entry-remove" onClick={() => togglePin(entry)} aria-label="Unpin message"><PinOff size={15} /></button>}
+        </div>
+        <p className="entry-text">{entry.text}</p>
+      </article>)}
+    </details>}
     <div className={chat ? 'chat-feed' : 'collab-feed'} ref={feed} role={chat ? 'log' : undefined} aria-label={chat ? 'Recent messages' : undefined}
       onScroll={event => {
         const node = event.currentTarget
@@ -50,12 +75,16 @@ export function Collaboration({ project, uid, view, members, writable, leader, o
           <div>{chat ? <strong>{person(members, entry.author)}</strong> : <h3>{defense ? entry.position + '. ' : ''}{entry.title}</h3>}
             {chat && entry.createdAt && <time>{entry.createdAt.toDate().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>}
           </div>
+          <div className="entry-buttons">
+          {chat && leader && <button className="icon-button entry-remove" type="button"
+            aria-label={entry.pinned ? 'Unpin message' : 'Pin message'} onClick={() => togglePin(entry)}>{entry.pinned ? <PinOff size={15} /> : <Pin size={15} />}</button>}
           {writable && (leader || entry.author === uid) && <button className="icon-button entry-remove" type="button" aria-label={chat ? 'Remove message' : 'Remove ' + entry.title}
             onClick={() => {
               if (window.confirm(chat ? 'Remove this message?' : 'Remove this entry?')) {
                 void removeEntry(project, view, entry.id).catch(error => setMessage(errorMessage(error)))
               }
             }}><Trash2 size={15} /></button>}
+          </div>
         </div>
         {defense && <p className="tool-hint">{entry.assignee ? person(members, entry.assignee) : 'Unassigned'}{entry.slides && ' · Slides ' + entry.slides}</p>}
         {entry.text && <p className="entry-text">{entry.text}</p>}
@@ -186,7 +215,7 @@ export function ProjectNotifications({ project, uid, parts, leader, openPart }: 
   const [open, setOpen] = useState(false)
   const items = parts.flatMap(part => {
     const messages: { id: string; part: Part; label: string }[] = []
-    if (part.assignee === uid) {
+    if (isAssigned(part, uid)) {
       messages.push({ id: part.id + ':assignment', part, label: 'Assigned to you' })
       if (part.status === 'Needs revision' || part.status === 'Approved') {
         messages.push({ id: [part.id, part.version, part.status].join(':'), part, label: part.status === 'Approved' ? 'Draft approved' : 'Revision requested' })

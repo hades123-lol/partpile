@@ -30,7 +30,7 @@ function db() {
 
 export const statuses = ['To do', 'In progress', 'Submitted', 'Needs revision', 'Approved'] as const
 export type Status = typeof statuses[number]
-export type PartFields = { title: string; instructions: string; assignee: string; due: string }
+export type PartFields = { title: string; instructions: string; assignee: string; coauthors?: string[]; due: string }
 export type Project = { id: string; title: string; description: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[]; deletedAt?: Timestamp | null; archivedAt?: Timestamp | null }
 export type Member = { id: string; name: string }
 export type Part = PartFields & {
@@ -47,8 +47,9 @@ export type EntryFields = {
   title: string; text: string; assignee: string; slides: string; position: number;
   part: string; revision: string; paragraph: number;
 }
-export type Entry = EntryFields & { id: string; author: string; createdAt: Timestamp | null }
+export type Entry = EntryFields & { id: string; author: string; createdAt: Timestamp | null; pinned?: boolean }
 export type ChecklistItem = { id: string; title: string; done: boolean }
+export const isAssigned = (part: Part, uid: string) => part.assignee === uid || (part.coauthors?.includes(uid) ?? false)
 export const pdfLimit = 5 * 1024 * 1024
 const pdfChunkSize = 512 * 1024
 const researchTemplate = [
@@ -86,6 +87,15 @@ export function watchMembership(id: string, uid: string, removed: () => void, fa
 export function watchParts(id: string, done: (parts: Part[]) => void, fail: Fail) {
   return onSnapshot(query(collection(projectRef(id), 'parts'), orderBy('createdAt')), value => done(value.docs.map(row<Part>)), fail)
 }
+export async function listParts(id: string) {
+  return (await getDocs(query(collection(projectRef(id), 'parts'), orderBy('createdAt')))).docs.map(row<Part>)
+}
+export async function listRevisions(id: string, part: string) {
+  return (await getDocs(query(collection(partRef(id, part), 'revisions'), orderBy('version')))).docs.map(row<Revision>)
+}
+export async function listChecklist(id: string, part: string) {
+  return (await getDocs(query(collection(partRef(id, part), 'checklist'), orderBy('createdAt')))).docs.map(row<ChecklistItem>)
+}
 export function watchRevisions(id: string, part: string, done: (versions: Revision[]) => void, fail: Fail) {
   return onSnapshot(query(collection(partRef(id, part), 'revisions'), orderBy('version', 'desc')), value => done(value.docs.map(row<Revision>)), fail)
 }
@@ -100,7 +110,7 @@ function initialPart(fields: PartFields) {
   return { ...fields, status: 'To do', latest: '', version: 0, feedback: '', createdAt: serverTimestamp() }
 }
 
-export async function createProject(uid: string, name: string, title: string, description: string, template = false) {
+export async function createProject(uid: string, name: string, title: string, description: string, template = false, publish = true) {
   const project = doc(collection(db(), 'projects'))
   const invite = doc(collection(db(), 'invites'))
   const batch = writeBatch(db())
@@ -112,9 +122,13 @@ export async function createProject(uid: string, name: string, title: string, de
   batch.set(project, { title, description, ownerId: uid, inviteCode: invite.id, createdAt: serverTimestamp(), partOrder })
   batch.set(invite, { projectId: project.id, createdAt: serverTimestamp() })
   batch.set(memberRef(project.id, uid), { name, inviteCode: invite.id, joinedAt: serverTimestamp() })
-  batch.set(doc(projectIndex(uid), project.id), { joinedAt: serverTimestamp() })
+  if (publish) batch.set(doc(projectIndex(uid), project.id), { joinedAt: serverTimestamp() })
   await batch.commit()
   return project.id
+}
+
+export function publishImportedProject(uid: string, project: string) {
+  return setDoc(doc(projectIndex(uid), project), { joinedAt: serverTimestamp() })
 }
 
 export async function joinProject(uid: string, name: string, inviteCode: string) {
@@ -134,9 +148,11 @@ export async function joinProject(uid: string, name: string, inviteCode: string)
   return id
 }
 
-export function savePart(project: string, fields: PartFields, id?: string) {
-  if (id) return updateDoc(partRef(project, id), fields)
-  return setDoc(doc(collection(projectRef(project), 'parts')), initialPart(fields))
+export async function savePart(project: string, fields: PartFields, id?: string) {
+  const part = id ? partRef(project, id) : doc(collection(projectRef(project), 'parts'))
+  if (id) await updateDoc(part, fields)
+  else await setDoc(part, initialPart(fields))
+  return part.id
 }
 
 export function setCoLeader(project: string, uid: string) {
@@ -177,6 +193,20 @@ export function watchEntries(project: string, kind: EntryKind, done: (entries: E
   const feed = part ? query(items, where('part', '==', part)) : query(items, orderBy('createdAt', 'desc'), limit(80))
   return onSnapshot(feed, snapshot => done(snapshot.docs.map(row<Entry>)), fail)
 }
+export function watchPinned(project: string, done: (entries: Entry[]) => void, fail: Fail) {
+  return onSnapshot(query(collection(projectRef(project), 'chat'), where('pinned', '==', true)),
+    snapshot => done(snapshot.docs.map(row<Entry>)), fail)
+}
+export function pinMessage(project: string, entry: string, pinned: boolean) {
+  return updateDoc(doc(projectRef(project), 'chat', entry), { pinned })
+}
+export async function recentEntries(project: string, kind: 'chat' | 'meetings') {
+  return (await getDocs(query(collection(projectRef(project), kind), orderBy('createdAt', 'desc'), limit(200)))).docs.map(row<Entry>)
+}
+export async function getEntry(project: string, kind: EntryKind, id: string) {
+  const item = await getDoc(doc(projectRef(project), kind, id))
+  return item.exists() ? row<Entry>(item) : undefined
+}
 
 export function addEntry(project: string, kind: EntryKind, author: string, fields: Partial<EntryFields>) {
   return setDoc(doc(collection(projectRef(project), kind)), {
@@ -194,8 +224,10 @@ export function watchChecklist(project: string, part: string, done: (items: Chec
     snapshot => done(snapshot.docs.map(row<ChecklistItem>)), fail)
 }
 
-export function addChecklistItem(project: string, part: string, title: string) {
-  return setDoc(doc(collection(partRef(project, part), 'checklist')), { title, done: false, createdAt: serverTimestamp() })
+export async function addChecklistItem(project: string, part: string, title: string) {
+  const item = doc(collection(partRef(project, part), 'checklist'))
+  await setDoc(item, { title, done: false, createdAt: serverTimestamp() })
+  return item.id
 }
 
 export function setChecklistItem(project: string, part: string, item: string, done: boolean) {
@@ -235,12 +267,13 @@ export async function submitPart(project: string, part: string, uid: string, tex
   const pdf = await preparePdf(file)
   return runTransaction(db(), async transaction => {
     const value = (await transaction.get(ref)).data()
-    if (!value || value.assignee !== uid) throw new Error('This part is no longer assigned to you.')
+    if (!value || (value.assignee !== uid && !value.coauthors?.includes(uid))) throw new Error('This part is no longer assigned to you.')
     if (value.status === 'Approved') throw new Error('This part has already been approved.')
     const version = value.version + 1
     transaction.set(draft, { author: uid, text, link, version, createdAt: serverTimestamp(), ...(pdf && { pdf: pdf.info }) })
     pdf?.chunks.forEach((data, index) => transaction.set(doc(draft, 'pdfChunks', String(index)), { data }))
     transaction.update(ref, { latest: draft.id, version, status: 'Submitted', feedback: '' })
+    return draft.id
   })
 }
 

@@ -84,8 +84,8 @@ export function PartOrder({ project, parts, close }: { project: Project; parts: 
   </Modal>
 }
 
-export function SharedSources({ project, parts, uid, leader, writable, close }: {
-  project: string; parts: Part[]; uid: string; leader: boolean; writable: boolean; close: () => void
+export function SharedSources({ project, parts, uid, leader, writable, close, highlight }: {
+  project: string; parts: Part[]; uid: string; leader: boolean; writable: boolean; close: () => void; highlight?: string
 }) {
   const [sources, setSources] = useState<Source[]>()
   const [form, setForm] = useState(false)
@@ -101,9 +101,9 @@ export function SharedSources({ project, parts, uid, leader, writable, close }: 
       <div className="modal-content">
         {message && <p className="error" role="alert">{message}</p>}
         {!sources ? !message && <p role="status">Loading sources…</p> : !sources.length && <p>No sources added yet.</p>}
-        {sources?.map(source => {
+        {sources?.slice().sort((a, b) => Number(b.id === highlight) - Number(a.id === highlight)).map(source => {
           const link = safeDraftLink(source.link)
-          return <article className="source-entry" key={source.id}>
+          return <article className="source-entry" data-match={source.id === highlight} key={source.id}>
             <h3>{source.title}</h3>
             {source.part && <p className="tool-hint">{parts.find(part => part.id === source.part)?.title}</p>}
             <p>{reference(source)}</p>

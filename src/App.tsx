@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
-import { Archive, ArrowRight, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Settings, Trash2, X } from 'lucide-react'
+import { Archive, ArrowRight, Briefcase, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Settings, Trash2, X } from 'lucide-react'
 import { auth, createProject, joinProject, setProjectDeleted, watchMembership, watchProject, watchProjects, type Project } from './data'
 import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
 import { ProjectBoard } from './ProjectBoard'
 import { SettingsPanel, useTheme, type InfoPanel } from './Settings'
+import { useInstall } from './install'
+import { MyWork } from './WorkTools'
 
 const pendingInvite = new URLSearchParams(location.search).get('join') ?? ''
 
@@ -12,6 +14,7 @@ export function App() {
   const [user, setUser] = useState<User | null | undefined>(auth ? undefined : null)
   const [info, setInfo] = useState<InfoPanel | null>(null)
   const theme = useTheme()
+  const installation = useInstall()
   useEffect(() => auth ? onAuthStateChanged(auth, setUser) : undefined, [])
   if (!auth) return <main className="login glass">
     <Logo /><h1>Set up Partpile</h1><p>Connect Firebase to enable sign-in and shared research projects.</p>
@@ -19,7 +22,7 @@ export function App() {
   if (user === undefined) return <main className="login glass"><Logo /><p role="status">Opening Partpile…</p></main>
   return <>
     {user ? <Workspace key={user.uid} user={user} onSettings={() => setInfo('settings')} /> : <SignIn onInfo={setInfo} />}
-    {info && <SettingsPanel key={info} panel={info} onPanel={setInfo} {...theme} />}
+    {info && <SettingsPanel key={info} panel={info} onPanel={setInfo} {...theme} installation={installation} />}
   </>
 }
 
@@ -70,7 +73,9 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
   const [revoked, setRevoked] = useState<string[]>([])
   const [selected, setSelected] = useState('')
   const [message, setMessage] = useState('')
-  const [modal, setModal] = useState<'new' | 'join' | 'trash' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
+  const [modal, setModal] = useState<'new' | 'join' | 'trash' | 'import' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
+  const [workOpen, setWorkOpen] = useState(false)
+  const [workTarget, setWorkTarget] = useState('')
   const [profile, setProfile] = useState(false)
   const [navigatorOpen, setNavigatorOpen] = useState(false)
   const navigator = useRef<HTMLDialogElement>(null)
@@ -118,7 +123,12 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
           }}><Menu size={21} aria-hidden="true" /></button>
         <Logo />
       </div>
-      <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
+      <div className="header-actions">
+        <button className="button secondary my-work-toggle" aria-label="My Work" aria-pressed={workOpen} onClick={() => { setWorkOpen(!workOpen); setWorkTarget('') }}>
+          <Briefcase size={17} aria-hidden="true" /> <span>My Work</span>
+        </button>
+        <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
+      </div>
       {profile && <div className="account-menu">
         <span>{user.displayName || user.email}</span>
         <button className="button secondary" onClick={() => { setProfile(false); onSettings() }}><Settings size={16} /> Settings</button>
@@ -128,7 +138,11 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
     <div className="workspace">
       <main className="main">
         {message && <p className="error" role="alert">{message}</p>}
-        {project ? <ProjectBoard key={project.id} project={project} uid={user.uid} /> :
+        {workOpen ? <MyWork uid={user.uid} projects={visibleIds.flatMap(id => projects[id] ? [projects[id]] : [])} open={(id, part) => {
+          setSelected(id)
+          setWorkTarget(part)
+          setWorkOpen(false)
+        }} /> : project ? <ProjectBoard key={project.id} project={project} uid={user.uid} initialPartId={workTarget} /> :
           active || !ids ? !message && <p role="status">Loading projects…</p> :
             <section className="empty projects-empty glass">
               <FolderPlus size={29} aria-hidden="true" />
@@ -157,6 +171,8 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
               <button className="project-tab" aria-current={active === id ? 'page' : undefined}
                 onClick={() => {
                   setSelected(id)
+                  setWorkOpen(false)
+                  setWorkTarget('')
                   navigator.current?.close()
                   projectMenu.current?.focus({ preventScroll: true })
                 }}>{projects[id]?.archivedAt ? <Archive size={17} aria-hidden="true" /> : <FileText size={17} aria-hidden="true" />}
@@ -179,6 +195,9 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
           <button className="button secondary trash-button" type="button" onClick={() => { navigator.current?.close(); onSettings() }}>
             <Settings size={17} aria-hidden="true" /> Settings
           </button>
+          <button className="button secondary trash-button" type="button" onClick={() => { navigator.current?.close(); setModal('import') }}>
+            Import project backup
+          </button>
         </div>
       </div>
     </dialog>
@@ -190,6 +209,22 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
         </li>)}
       </ul> : <p className="modal-content">Trash is empty.</p>}
     </Modal>}
+    {modal === 'import' && <Modal title="Import project backup" onClose={() => setModal(null)}>
+      <ActionForm label="Import as new project" run={async data => {
+        const file = data.get('backup')
+        if (!(file instanceof File) || !file.size) throw new Error('Choose a Partpile backup ZIP.')
+        const { importBackup } = await import('./projectBackup')
+        const id = await importBackup(user.uid, required(data, 'member', 'your display name'), file)
+        setSelected(id)
+        setWorkOpen(false)
+        setWorkTarget('')
+        setModal(null)
+      }}>
+        <p className="tool-hint">The backup creates a separate project. Invite your group and assign the parts again after import.</p>
+        <label>Backup ZIP<input type="file" name="backup" accept=".zip,application/zip" required /></label>
+        <label>Your name in the copy<input name="member" maxLength={60} defaultValue={user.displayName ?? ''} required /></label>
+      </ActionForm>
+    </Modal>}
     {(modal === 'new' || modal === 'join') && <Modal title={modal === 'new' ? 'New project' : 'Join a project'} onClose={closeProjectModal}>
       <ActionForm label={modal === 'new' ? 'Create project' : 'Join project'} run={async data => {
         const name = required(data, 'member', 'your display name')
@@ -197,6 +232,8 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
           ? await createProject(user.uid, name, required(data, 'title', 'a project name'), value(data, 'description'), value(data, 'template') === 'research')
           : await joinProject(user.uid, name, inviteCode(required(data, 'invite', 'an invite link or code')))
         setSelected(id)
+        setWorkOpen(false)
+        setWorkTarget('')
         closeProjectModal()
       }}>
         {modal === 'new' ? <>

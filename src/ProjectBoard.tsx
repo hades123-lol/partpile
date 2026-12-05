@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { Archive, ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Trash2, UserRound, Users } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Archive, ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Search, Trash2, UserRound, Users } from 'lucide-react'
 import {
-  getRevision, getSources, resetInvite, reviewPart, savePart, setProjectArchived, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
+  getRevision, getSources, isAssigned, resetInvite, reviewPart, savePart, setProjectArchived, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
   type Member, type Part, type Project, type Revision, type Status,
 } from './data'
 import { ActionForm, errorMessage, Modal, required, safeDraftLink, StatusBadge, value } from './ui'
@@ -11,6 +11,7 @@ import { Checklist, Collaboration, ParagraphComments, ProjectNotifications, type
 import { readLocal, writeLocal } from './Settings'
 import { referenceList } from './citations'
 import type { SubmissionOptions } from './wordExport'
+import { ProjectSearch, SubmissionCheck } from './WorkTools'
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const isoDay = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n, i) => i === 0 ? n : String(n).padStart(2, '0')).join('-')
@@ -29,28 +30,33 @@ function deadlineGroups(parts: Part[]) {
   ]
 }
 
-export function ProjectBoard({ project, uid }: { project: Project; uid: string }) {
+export function ProjectBoard({ project, uid, initialPartId = '' }: { project: Project; uid: string; initialPartId?: string }) {
   const [members, setMembers] = useState<Member[]>([])
   const [parts, setParts] = useState<Part[]>()
-  const [selected, setSelected] = useState('')
-  const [detailOpen, setDetailOpen] = useState(false)
+  const [selected, setSelected] = useState(initialPartId)
+  const [detailOpen, setDetailOpen] = useState(Boolean(initialPartId))
   const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
-  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | 'archive' | 'submission' | null>(null)
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | 'archive' | 'submission' | 'search' | 'readiness' | null>(null)
   const [view, setView] = useState<'parts' | CollaborationView>('parts')
+  const [highlight, setHighlight] = useState('')
+  const [revisionFocus, setRevisionFocus] = useState('')
   const [message, setMessage] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [backingUp, setBackingUp] = useState(false)
   const detail = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLElement>(null)
   const owner = project.ownerId === uid
   const writable = !project.archivedAt
   const leader = writable && (owner || project.coLeader === uid)
-  const rank = new Map(project.partOrder?.map((id, index) => [id, index]))
-  const ordered = parts?.slice().sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
+  const ordered = useMemo(() => {
+    const rank = new Map(project.partOrder?.map((id, index) => [id, index]))
+    return parts?.slice().sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
+  }, [parts, project.partOrder])
   const approved = ordered?.filter(part => part.status === 'Approved') ?? []
   const deadlines = deadlineGroups(ordered ?? [])
   const attention = deadlines.slice(0, 3).filter(group => group.entries.length)
-  const shown = ordered?.filter(part => (!mineOnly || part.assignee === uid) && (filter === 'all' || part.status === filter))
+  const shown = ordered?.filter(part => (!mineOnly || isAssigned(part, uid)) && (filter === 'all' || part.status === filter))
   const selectedPart = shown?.find(part => part.id === selected)
   const active = selectedPart ?? shown?.[0]
   const showingDetail = detailOpen && Boolean(selectedPart)
@@ -64,6 +70,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
 
   function openPart(id: string) {
     setView('parts')
+    setRevisionFocus('')
     setSelected(id)
     setDetailOpen(true)
     if (matchMedia('(max-width: 1024px)').matches) {
@@ -72,6 +79,16 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
         detail.current?.scrollIntoView({ block: 'start' })
       })
     }
+  }
+
+  async function downloadBackup() {
+    setBackingUp(true)
+    setMessage('')
+    try {
+      const { exportBackup } = await import('./projectBackup')
+      saveDownload(await exportBackup(project), 'partpile-project-backup.zip')
+    } catch (error) { setMessage(errorMessage(error)) }
+    finally { setBackingUp(false) }
   }
 
   function openUnfiltered(id: string) {
@@ -98,12 +115,8 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
         Promise.all(approved.map(async part => ({ name: part.title, draft: await getRevision(project.id, part) }))),
         options?.includeReferences ? getSources(project.id) : [],
       ])
-      const url = URL.createObjectURL(await exportWord(project.title, chapters, options && { ...options, references: referenceList(sources) }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = options ? 'partpile-final-submission.docx' : 'partpile-approved-drafts.docx'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      saveDownload(await exportWord(project.title, chapters, options && { ...options, references: referenceList(sources) }),
+        options ? 'partpile-final-submission.docx' : 'partpile-approved-drafts.docx')
     } catch (error) {
       if (options) throw error
       setMessage(errorMessage(error))
@@ -117,13 +130,17 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
         <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
         <div className="button-row">
           <button className="button secondary" onClick={() => setModal('deadlines')}><CalendarDays size={17} /> Deadlines</button>
-          <button className="button secondary" onClick={() => setModal('sources')}><FileText size={17} /> Sources</button>
+          <button className="button secondary" onClick={() => setModal('search')}><Search size={17} /> Search</button>
+          <button className="button secondary" onClick={() => { setHighlight(''); setModal('sources') }}><FileText size={17} /> Sources</button>
           <ProjectNotifications project={project.id} uid={uid} parts={ordered ?? []} leader={leader} openPart={openUnfiltered} />
           <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
           {owner && writable && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
           {leader && <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>}
           {owner && <button className="icon-button" type="button" title="Delete project" aria-label="Delete project" onClick={() => setModal('delete')}><Trash2 size={17} /></button>}
           {owner && <button className="button secondary" onClick={() => setModal('archive')}><Archive size={16} /> {writable ? 'Archive' : 'Unarchive'}</button>}
+          {owner && <button className="button secondary" disabled={backingUp} aria-busy={backingUp} onClick={() => void downloadBackup()}>
+            <Download size={16} /> {backingUp ? 'Preparing backup…' : 'Project backup'}
+          </button>}
         </div>
       </header>
       {!writable && <p className="archive-note">Archived · Read only</p>}
@@ -140,11 +157,11 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       {([
         ['parts', 'Research parts'], ['chat', 'Chat'], ['defense', 'Defense'], ['meetings', 'Meetings'],
       ] as const).map(([id, label]) => <button key={id} aria-pressed={id === view}
-        onClick={() => { setView(id); setDetailOpen(false) }}>{label}</button>)}
+        onClick={() => { setView(id); setHighlight(''); setDetailOpen(false) }}>{label}</button>)}
     </nav>
     {message && <p className="error" role="alert">{message}</p>}
     {view !== 'parts' ? <Collaboration key={view} project={project.id} uid={uid} view={view} members={members}
-      writable={writable} leader={leader} openPart={openUnfiltered} /> : <div className="board" data-detail={Boolean(active)}>
+      writable={writable} leader={leader} openPart={openUnfiltered} highlight={highlight} /> : <div className="board" data-detail={Boolean(active)}>
       <section className="parts glass" aria-label="Research parts" ref={list}>
         <header className="parts-head">
           <h2>Research parts</h2>
@@ -167,7 +184,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
           <div className="part-list">
             <div className="part-list-head" aria-hidden="true"><span>Part</span><span>Assigned to</span><span>Status</span></div>
             <ul>{shown.map(part => {
-              const assignee = members.find(person => person.id === part.assignee)?.name
+              const assignee = assignedNames(part, members)
               return <li key={part.id}>
                 <button className="part-row" aria-pressed={active?.id === part.id} onClick={() => openPart(part.id)}>
                   <span className="part-name"><FileText size={18} aria-hidden="true" /> <strong>{part.title}</strong></span>
@@ -178,16 +195,32 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
               </li>
             })}</ul>
           </div>}
-        {!!approved.length && <div className="button-row export">
+        {!!parts?.length && <div className="button-row export">
+          <button className="button secondary" onClick={() => setModal('readiness')}>Final submission check</button>
+          {!!approved.length && <>
           <button className="button secondary" disabled={exporting} onClick={() => void exportApproved()}><Download size={16} /> Export approved parts to Word</button>
           <button className="button secondary" disabled={exporting} onClick={() => setModal('submission')}>Build final submission</button>
+          </>}
         </div>}
       </section>
       {active && <div className="detail-slot" ref={detail} tabIndex={-1} role="group" aria-label={active.title + ' details'}>
         <button className="button secondary detail-back" onClick={backToParts}><ArrowLeft size={17} /> Back to research parts</button>
-        <PartDetail key={active.id} project={project.id} part={active} uid={uid} leader={leader} writable={writable} members={members} onEdit={() => setModal('edit')} />
+        <PartDetail key={active.id + ':' + revisionFocus} project={project.id} part={active} uid={uid} leader={leader} writable={writable} members={members}
+          revisionFocus={revisionFocus} onEdit={() => setModal('edit')} />
       </div>}
     </div>}
+    {modal === 'search' && <ProjectSearch project={project.id} parts={ordered ?? []} close={() => setModal(null)} open={item => {
+      setModal(item.target === 'source' ? 'sources' : null)
+      if (item.target === 'part') {
+        openUnfiltered(item.ref)
+        setRevisionFocus(item.revision ?? '')
+      } else {
+        setHighlight(item.ref)
+        if (item.target !== 'source') { setView(item.target); setDetailOpen(false) }
+      }
+    }} />}
+    {modal === 'readiness' && ordered && <SubmissionCheck project={project.id} parts={ordered} close={() => setModal(null)}
+      open={id => { setModal(null); openUnfiltered(id) }} exportPaper={() => setModal('submission')} />}
     {modal === 'submission' && <Modal title="Build final submission" onClose={() => setModal(null)}>
       <ActionForm label="Download Word file" run={async data => {
         await exportApproved({ school: value(data, 'school'), authors: value(data, 'authors'), course: value(data, 'course'),
@@ -216,7 +249,7 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       </ActionForm>
     </Modal>}
     {modal === 'members' && <ProjectMembers project={project} members={members} owner={owner && writable} close={() => setModal(null)} />}
-    {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} writable={writable} close={() => setModal(null)} />}
+    {modal === 'sources' && <SharedSources project={project.id} parts={ordered ?? []} uid={uid} leader={leader} writable={writable} highlight={highlight} close={() => setModal(null)} />}
     {modal === 'order' && ordered && <PartOrder key={(project.partOrder ?? []).join(',')} project={project} parts={ordered} close={() => setModal(null)} />}
     {modal === 'deadlines' && <Deadlines groups={deadlines} close={() => setModal(null)} open={id => {
       setModal(null)
@@ -226,6 +259,19 @@ export function ProjectBoard({ project, uid }: { project: Project; uid: string }
       <PartForm project={project.id} part={modal === 'edit' ? active : undefined} members={members} close={() => setModal(null)} />
     </Modal>}
   </div>
+}
+
+function saveDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+function assignedNames(part: Part, members: Member[]) {
+  return [part.assignee, ...(part.coauthors ?? [])].map(uid => members.find(person => person.id === uid)?.name).filter(Boolean).join(', ')
 }
 
 function Deadlines({ groups, open, close }: { groups: ReturnType<typeof deadlineGroups>; open: (id: string) => void; close: () => void }) {
@@ -279,9 +325,12 @@ function Invite({ project, close }: { project: Project; close: () => void }) {
 
 function PartForm({ project, part, members, close }: { project: string; part?: Part; members: Member[]; close: () => void }) {
   return <ActionForm label={part ? 'Save changes' : 'Add part'} run={async data => {
+    const assignee = value(data, 'assignee')
+    const coauthors = [value(data, 'coauthor1'), value(data, 'coauthor2')].filter(Boolean)
+    if (coauthors.includes(assignee) || new Set(coauthors).size !== coauthors.length) throw new Error('Choose a different member for each assignment.')
     await savePart(project, {
       title: required(data, 'title', 'a part name'), instructions: value(data, 'instructions'),
-      assignee: value(data, 'assignee'), due: value(data, 'due'),
+      assignee, coauthors, due: value(data, 'due'),
     }, part?.id)
     close()
   }}>
@@ -289,12 +338,17 @@ function PartForm({ project, part, members, close }: { project: string; part?: P
     <label>Instructions <small>(optional)</small><textarea name="instructions" defaultValue={part?.instructions} rows={3} maxLength={3000} /></label>
     <label>Assigned to<select name="assignee" defaultValue={part?.assignee ?? ''}><option value="">Unassigned</option>
       {members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+    <div className="form-columns">
+      {[0, 1].map(index => <label key={index}>Co-author {index + 1}<select name={'coauthor' + (index + 1)} defaultValue={part?.coauthors?.[index] ?? ''}>
+        <option value="">None</option>{members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+      </select></label>)}
+    </div>
     <label>Due date <small>(optional)</small><input name="due" type="date" defaultValue={part?.due} /></label>
   </ActionForm>
 }
 
-function PartDetail({ project, part, uid, leader, writable, members, onEdit }: {
-  project: string; part: Part; uid: string; leader: boolean; writable: boolean; members: Member[]; onEdit: () => void;
+function PartDetail({ project, part, uid, leader, writable, members, revisionFocus, onEdit }: {
+  project: string; part: Part; uid: string; leader: boolean; writable: boolean; members: Member[]; revisionFocus: string; onEdit: () => void;
 }) {
   const [versions, setVersions] = useState<Revision[]>([])
   const [mode, setMode] = useState<'submit' | 'revision' | null>(null)
@@ -305,9 +359,11 @@ function PartDetail({ project, part, uid, leader, writable, members, onEdit }: {
   const [compareVersion, setCompareVersion] = useState('')
   const latest = versions.find(version => version.id === part.latest)
   const comparison = versions.find(version => version.id === compareVersion && version.id !== part.latest)
-  const mine = writable && part.assignee === uid
+  const mine = writable && isAssigned(part, uid)
   const date = formatDue(part.due)
-  const assignee = members.find(member => member.id === part.assignee)?.name
+  const assignee = assignedNames(part, members)
+  const authorName = (version: Revision) => members.find(member => member.id === version.author)?.name ?? 'Former member'
+  const oldMatch = revisionFocus && revisionFocus !== part.latest
   function viewPdf(version: Revision) {
     if (version.pdf) setPdf({ ...version.pdf, part: part.id, revision: version.id })
   }
@@ -332,14 +388,15 @@ function PartDetail({ project, part, uid, leader, writable, members, onEdit }: {
     <Checklist project={project} part={part.id} leader={leader} canCheck={leader || mine} />
     <div className="draft-panel">
       <div className="draft-heading"><h3>Draft</h3>{latest && <span className="version">Version {latest.version}</span>}</div>
+      {latest && <p className="tool-hint">Submitted by {authorName(latest)}</p>}
       {latest ? <Draft version={latest} viewPdf={viewPdf}>
         <ParagraphComments key={latest.id} project={project} part={part.id} draft={latest} uid={uid} members={members} writable={writable} />
       </Draft> : <p className="draft">{part.latest ? 'Loading draft…' : 'No draft submitted yet.'}</p>}
     </div>
     {part.feedback && <div className="feedback"><h3>Review feedback</h3><p>{part.feedback}</p></div>}
-    {versions.length > 1 && <details className="history"><summary>Previous versions ({versions.length - 1})</summary>
-      {versions.filter(version => version.id !== part.latest).map(version => <div key={version.id}>
-        <h3>Version {version.version}</h3><Draft version={version} viewPdf={viewPdf}>
+    {versions.length > 1 && <details className="history" open={oldMatch ? true : undefined}><summary>Previous versions ({versions.length - 1})</summary>
+      {versions.filter(version => version.id !== part.latest).map(version => <div key={version.id} data-match={version.id === revisionFocus}>
+        <h3>Version {version.version}</h3><p className="tool-hint">Submitted by {authorName(version)}</p><Draft version={version} viewPdf={viewPdf}>
           <ParagraphComments project={project} part={part.id} draft={version} uid={uid} members={members} writable={writable} />
         </Draft>
         <button className="button secondary" onClick={() => setCompareVersion(version.id)}>Compare with latest</button>

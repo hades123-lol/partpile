@@ -27,3 +27,7 @@ Invites are private links that grant project access to signed-in recipients. Ext
 Project chat, paragraph comments, meeting notes, and the defense plan are shared with project members. Chat shows the latest 80 messages. Unsent text and links, notification read markers, and theme preferences are stored in the current browser. The final Word submission can include a title page, a table of contents updated by Word, and a reference list from shared sources.
 
 Owners can reset an invite, remove a member, archive a project, or move it to Trash. Archives stay readable and exportable. Trashed projects can be restored by their owners.
+
+Install Partpile from Settings in a supported browser. The installed app uses the same shared workspace and needs internet access.
+
+Owners can download a ZIP containing research parts, revision history, checklists, sources, and attached PDFs. Import creates a private copy with no members or assignments. Imported revisions are attributed to the importer. Chat, meeting notes, comments, and defense plans are excluded. Backups support 100 parts, 250 sources, 100 PDF attachments, and a 40 MiB archive.

@@ -34,10 +34,19 @@ service cloud.firestore {
     function text(value, limit) { return value is string && value.size() <= limit; }
     function timed(field) { return field == request.time; }
     function code(value) { return value is string && value.matches('^[A-Za-z0-9]{20}$'); }
+    function allowedCoauthors(id, value) {
+      let people = value.get('coauthors', []);
+      return people is list && people.size() <= 2 && people.toSet().size() == people.size()
+        && !(value.assignee in people)
+        && (people.size() == 0 || (text(people[0], 128) && exists(memberPath(id, people[0]))))
+        && (people.size() < 2 || (text(people[1], 128) && exists(memberPath(id, people[1]))));
+    }
+    function assignedTo(data, uid) { return data.assignee == uid || uid in data.get('coauthors', []); }
     function editFields(id, value) {
       return text(value.title, 100) && value.title.size() > 0 && text(value.instructions, 3000)
         && (value.due == '' || (value.due is string && value.due.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
-        && text(value.assignee, 128) && (value.assignee == '' || exists(memberPath(id, value.assignee)));
+        && text(value.assignee, 128) && (value.assignee == '' || exists(memberPath(id, value.assignee)))
+        && allowedCoauthors(id, value);
     }
     match /invites/{invite} {
       allow get: if signedIn();
@@ -122,13 +131,16 @@ service cloud.firestore {
         allow update: if channel == 'meetings' && leader(id) && resource.data.part == ''
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['part'])
           && code(request.resource.data.part) && existsAfter(partPath(id, request.resource.data.part));
+        allow update: if channel == 'chat' && leader(id)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+          && request.resource.data.pinned is bool;
       }
       match /parts/{part} {
         allow read: if activeMember(id);
         allow create: if signedIn()
           && ((getAfter(projectPath(id)).data.ownerId == request.auth.uid && writable(getAfter(projectPath(id)).data)) || leader(id))
           && editFields(id, request.resource.data)
-          && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'coauthors', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
           && request.resource.data.status == 'To do' && request.resource.data.latest == ''
           && request.resource.data.version == 0 && request.resource.data.feedback == ''
           && timed(request.resource.data.createdAt);
@@ -136,7 +148,7 @@ service cloud.firestore {
           return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
         }
         function assigned() {
-          return signedIn() && resource.data.assignee == request.auth.uid && workingMember(id);
+          return signedIn() && assignedTo(resource.data, request.auth.uid) && workingMember(id);
         }
         function submitted() {
           let next = request.resource.data;
@@ -147,7 +159,7 @@ service cloud.firestore {
             && getAfter(revisionPath(id, part, next.latest)).data.author == request.auth.uid;
         }
         allow update: if (leader(id) && (
-            (changedOnly(['title', 'instructions', 'assignee', 'due']) && editFields(id, request.resource.data))
+            (changedOnly(['title', 'instructions', 'assignee', 'coauthors', 'due']) && editFields(id, request.resource.data))
             || (changedOnly(['status', 'feedback']) && resource.data.status == 'Submitted'
               && request.resource.data.status in ['Approved', 'Needs revision']
               && text(request.resource.data.feedback, 2000)
@@ -162,13 +174,13 @@ service cloud.firestore {
             && request.resource.data.keys().hasOnly(['title', 'done', 'createdAt'])
             && text(request.resource.data.title, 140) && request.resource.data.title.size() > 0
             && request.resource.data.done == false && timed(request.resource.data.createdAt);
-          allow update: if (leader(id) || (workingMember(id) && get(partPath(id, part)).data.assignee == request.auth.uid))
+          allow update: if (leader(id) || (workingMember(id) && assignedTo(get(partPath(id, part)).data, request.auth.uid)))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']) && request.resource.data.done is bool;
           allow delete: if leader(id);
         }
         match /revisions/{revision} {
           allow read: if activeMember(id);
-          allow create: if workingMember(id) && get(partPath(id, part)).data.assignee == request.auth.uid
+          allow create: if workingMember(id) && assignedTo(get(partPath(id, part)).data, request.auth.uid)
             && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt', 'pdf'])
             && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
             && text(request.resource.data.text, 20000) && text(request.resource.data.link, 2000)
