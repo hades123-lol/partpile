@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, ExternalLink, FileText, Link2, Pencil, Plus, Search, Trash2, UserRound, Users } from 'lucide-react'
+import { Archive, ArrowLeft, CalendarDays, Check, ChevronRight, Clipboard, Download, Ellipsis, ExternalLink, FileText, Link2, Pencil, Plus, Search, Trash2, UserRound, Users } from 'lucide-react'
 import {
   getRevision, getSources, isAssigned, resetInvite, reviewPart, savePart, setProjectArchived, setProjectDeleted, startPart, statuses, submitPart, watchMembers, watchParts, watchRevisions,
   type Member, type Part, type Project, type Revision, type Status,
@@ -30,15 +30,16 @@ function deadlineGroups(parts: Part[]) {
   ]
 }
 
-export function ProjectBoard({ project, uid, initialPartId = '' }: { project: Project; uid: string; initialPartId?: string }) {
+export function ProjectBoard({ project, uid, initialPartId = '', view, setView }: {
+  project: Project; uid: string; initialPartId?: string; view: 'parts' | CollaborationView; setView: (view: 'parts' | CollaborationView) => void
+}) {
   const [members, setMembers] = useState<Member[]>([])
   const [parts, setParts] = useState<Part[]>()
   const [selected, setSelected] = useState(initialPartId)
   const [detailOpen, setDetailOpen] = useState(Boolean(initialPartId))
   const [mineOnly, setMineOnly] = useState(false)
   const [filter, setFilter] = useState<Status | 'all'>('all')
-  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | 'archive' | 'submission' | 'search' | 'readiness' | null>(null)
-  const [view, setView] = useState<'parts' | CollaborationView>('parts')
+  const [modal, setModal] = useState<'invite' | 'new' | 'edit' | 'members' | 'sources' | 'order' | 'deadlines' | 'delete' | 'archive' | 'submission' | 'search' | 'readiness' | 'tools' | null>(null)
   const [highlight, setHighlight] = useState('')
   const [revisionFocus, setRevisionFocus] = useState('')
   const [message, setMessage] = useState('')
@@ -56,6 +57,7 @@ export function ProjectBoard({ project, uid, initialPartId = '' }: { project: Pr
   const approved = ordered?.filter(part => part.status === 'Approved') ?? []
   const deadlines = deadlineGroups(ordered ?? [])
   const attention = deadlines.slice(0, 3).filter(group => group.entries.length)
+  const upcoming = deadlines.flatMap(group => group.entries).slice(0, 3)
   const shown = ordered?.filter(part => (!mineOnly || isAssigned(part, uid)) && (filter === 'all' || part.status === filter))
   const selectedPart = shown?.find(part => part.id === selected)
   const active = selectedPart ?? shown?.[0]
@@ -125,40 +127,45 @@ export function ProjectBoard({ project, uid, initialPartId = '' }: { project: Pr
   }
 
   return <div className="project-view" data-part-open={view === 'parts' && showingDetail}>
-    <div className="project-overview glass">
+    <div className="project-overview">
       <header className="project-head">
-        <div><h1>{project.title}</h1><p>{project.description || 'Research project'}</p></div>
-        <div className="button-row">
-          <button className="button secondary" onClick={() => setModal('deadlines')}><CalendarDays size={17} /> Deadlines</button>
-          <button className="button secondary" onClick={() => setModal('search')}><Search size={17} /> Search</button>
-          <button className="button secondary" onClick={() => { setHighlight(''); setModal('sources') }}><FileText size={17} /> Sources</button>
+        <div className="project-title">
+          <h1>{project.title}</h1>
+          {project.description && <p>{project.description}</p>}
+          {!writable && <p className="archive-note">Archived · Read only</p>}
+        </div>
+        <div className="button-row project-actions">
+          <button className="icon-button quick-search" aria-label="Search" title="Search project" onClick={() => setModal('search')}><Search size={19} /></button>
           <ProjectNotifications project={project.id} uid={uid} parts={ordered ?? []} leader={leader} openPart={openUnfiltered} />
-          <button className="button secondary" onClick={() => setModal('members')}><Users size={17} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
-          {owner && writable && <button className="button secondary" onClick={() => setModal('invite')}><Link2 size={17} /> Invite</button>}
+          <button className="icon-button" aria-label="Project tools" title="Project tools" onClick={() => setModal('tools')}><Ellipsis size={21} /></button>
           {leader && <button className="button primary" onClick={() => setModal('new')}><Plus size={17} /> New part</button>}
-          {owner && <button className="icon-button" type="button" title="Delete project" aria-label="Delete project" onClick={() => setModal('delete')}><Trash2 size={17} /></button>}
-          {owner && <button className="button secondary" onClick={() => setModal('archive')}><Archive size={16} /> {writable ? 'Archive' : 'Unarchive'}</button>}
-          {owner && <button className="button secondary" disabled={backingUp} aria-busy={backingUp} onClick={() => void downloadBackup()}>
-            <Download size={16} /> {backingUp ? 'Preparing backup…' : 'Project backup'}
-          </button>}
         </div>
       </header>
-      {!writable && <p className="archive-note">Archived · Read only</p>}
-      {parts && parts.length > 0 && <div className="progress-row">
-        <span>{approved.length} of {parts.length} parts approved</span>
-        <progress max={parts.length} value={approved.length} aria-label="Approved research parts" />
-      </div>}
-      {attention.length > 0 && <div className="deadline-glance">
-        {attention.map(({ title, entries }) => <button key={title} className="button secondary"
-          onClick={() => setModal('deadlines')}>{entries.length} {title.toLowerCase()}</button>)}
+      {view === 'parts' && parts && <div className="overview-grid">
+        <section className="progress-card glass">
+          <h2>Research progress</h2>
+          <p className="progress-count" aria-hidden="true">{approved.length}<span> / {parts.length}</span></p>
+          <div className="progress-row">
+            <span>{approved.length} of {parts.length} parts approved</span>
+            <progress max={parts.length || 1} value={approved.length} aria-label="Approved research parts" />
+          </div>
+          {attention.length > 0 && <div className="deadline-glance">
+            {attention.map(({ title, entries }) => <button key={title} className="button secondary"
+              onClick={() => setModal('deadlines')}>{entries.length} {title.toLowerCase()}</button>)}
+          </div>}
+        </section>
+        <section className="up-next">
+          <div className="parts-head"><h2>Coming up</h2>
+            <button className="text-button" onClick={() => setModal('deadlines')}>Deadlines</button>
+          </div>
+          {upcoming.length ? <ul className="next-list glass">
+            {upcoming.map(part => <li key={part.id}><button className="project-tab" onClick={() => openUnfiltered(part.id)}>
+              <CalendarDays size={17} aria-hidden="true" /><span><strong>{part.title}</strong><small>{part.status === 'Submitted' ? 'Waiting for review' : 'Due ' + formatDue(part.due)}</small></span><ChevronRight size={15} aria-hidden="true" />
+            </button></li>)}
+          </ul> : <p className="tool-hint">No upcoming deadlines or drafts to review.</p>}
+        </section>
       </div>}
     </div>
-    <nav className="project-sections glass" aria-label="Project sections">
-      {([
-        ['parts', 'Research parts'], ['chat', 'Chat'], ['defense', 'Defense'], ['meetings', 'Meetings'],
-      ] as const).map(([id, label]) => <button key={id} aria-pressed={id === view}
-        onClick={() => { setView(id); setHighlight(''); setDetailOpen(false) }}>{label}</button>)}
-    </nav>
     {message && <p className="error" role="alert">{message}</p>}
     {view !== 'parts' ? <Collaboration key={view} project={project.id} uid={uid} view={view} members={members}
       writable={writable} leader={leader} openPart={openUnfiltered} highlight={highlight} /> : <div className="board" data-detail={Boolean(active)}>
@@ -209,6 +216,20 @@ export function ProjectBoard({ project, uid, initialPartId = '' }: { project: Pr
           revisionFocus={revisionFocus} onEdit={() => setModal('edit')} />
       </div>}
     </div>}
+    {modal === 'tools' && <Modal title="Project tools" onClose={() => setModal(null)}>
+      <div className="modal-content">
+        <div className="project-tools-list">
+          <button className="project-tab" onClick={() => { setHighlight(''); setModal('sources') }}><FileText size={18} /> Sources</button>
+          <button className="project-tab" onClick={() => setModal('deadlines')}><CalendarDays size={18} /> Deadlines</button>
+          <button className="project-tab" onClick={() => setModal('members')}><Users size={18} /> Members{members.length > 0 && <span aria-hidden="true">({members.length})</span>}</button>
+          {owner && writable && <button className="project-tab" onClick={() => setModal('invite')}><Link2 size={18} /> Invite</button>}
+          {owner && <button className="project-tab" disabled={backingUp} aria-busy={backingUp} onClick={() => void downloadBackup()}><Download size={18} /> {backingUp ? 'Preparing backup…' : 'Project backup'}</button>}
+          {owner && <button className="project-tab" onClick={() => setModal('archive')}><Archive size={18} /> {writable ? 'Archive' : 'Unarchive'}</button>}
+        </div>
+        {modal === 'tools' && message && <p className="error" role="alert">{message}</p>}
+        {owner && <button className="button secondary delete-project" onClick={() => setModal('delete')}><Trash2 size={17} /> Delete project</button>}
+      </div>
+    </Modal>}
     {modal === 'search' && <ProjectSearch project={project.id} parts={ordered ?? []} close={() => setModal(null)} open={item => {
       setModal(item.target === 'source' ? 'sources' : null)
       if (item.target === 'part') {

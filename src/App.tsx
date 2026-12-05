@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
-import { Archive, ArrowRight, Briefcase, FileText, FolderPlus, Link2, LoaderCircle, LogOut, Menu, Plus, Settings, Trash2, X } from 'lucide-react'
+import { Archive, ArrowRight, Briefcase, ClipboardList, FileText, FolderPlus, GraduationCap, Link2, LoaderCircle, LogOut, Menu, MessagesSquare, Plus, Settings, Trash2, X } from 'lucide-react'
 import { auth, createProject, joinProject, setProjectDeleted, watchMembership, watchProject, watchProjects, type Project } from './data'
 import { ActionForm, errorMessage, inviteCode, Logo, Modal, required, value } from './ui'
 import { ProjectBoard } from './ProjectBoard'
 import { SettingsPanel, useTheme, type InfoPanel } from './Settings'
 import { useInstall } from './install'
 import { MyWork } from './WorkTools'
+import type { CollaborationView } from './Collaboration'
+
+const projectSections = [
+  { id: 'parts', title: 'Research parts', short: 'Parts', Icon: FileText },
+  { id: 'chat', title: 'Chat', short: 'Chat', Icon: MessagesSquare },
+  { id: 'defense', title: 'Defense', short: 'Defense', Icon: GraduationCap },
+  { id: 'meetings', title: 'Meetings', short: 'Meetings', Icon: ClipboardList },
+] as const
 
 const pendingInvite = new URLSearchParams(location.search).get('join') ?? ''
 
@@ -76,6 +84,7 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
   const [modal, setModal] = useState<'new' | 'join' | 'trash' | 'import' | null>(pendingInvite && new URLSearchParams(location.search).has('join') ? 'join' : null)
   const [workOpen, setWorkOpen] = useState(false)
   const [workTarget, setWorkTarget] = useState('')
+  const [section, setSection] = useState<'parts' | CollaborationView>('parts')
   const [profile, setProfile] = useState(false)
   const [navigatorOpen, setNavigatorOpen] = useState(false)
   const navigator = useRef<HTMLDialogElement>(null)
@@ -123,10 +132,23 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
           }}><Menu size={21} aria-hidden="true" /></button>
         <Logo />
       </div>
-      <div className="header-actions">
-        <button className="button secondary my-work-toggle" aria-label="My Work" aria-pressed={workOpen} onClick={() => { setWorkOpen(!workOpen); setWorkTarget('') }}>
-          <Briefcase size={17} aria-hidden="true" /> <span>My Work</span>
+      <nav className="workspace-dock" aria-label="Workspace navigation">
+        {project && projectSections.map(({ id, title, short, Icon }) => <button key={id} type="button" aria-label={title}
+          aria-pressed={!workOpen && section === id} onClick={() => {
+            if (workOpen || section !== id) window.scrollTo(0, 0)
+            setSection(id)
+            setWorkOpen(false)
+            setWorkTarget('')
+          }}><Icon size={19} aria-hidden="true" /> <span>{short}</span></button>)}
+        <button type="button" aria-label="My Work" aria-pressed={workOpen} onClick={() => {
+          window.scrollTo(0, 0)
+          setWorkOpen(!workOpen)
+          setWorkTarget('')
+        }}>
+          <Briefcase size={19} aria-hidden="true" /> <span>My Work</span>
         </button>
+      </nav>
+      <div className="header-actions">
         <button className="avatar" aria-label="Account" aria-expanded={profile} onClick={() => setProfile(current => !current)}>{(user.displayName || user.email || 'P').slice(0, 1).toUpperCase()}</button>
       </div>
       {profile && <div className="account-menu">
@@ -140,9 +162,11 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
         {message && <p className="error" role="alert">{message}</p>}
         {workOpen ? <MyWork uid={user.uid} projects={visibleIds.flatMap(id => projects[id] ? [projects[id]] : [])} open={(id, part) => {
           setSelected(id)
+          setSection('parts')
           setWorkTarget(part)
           setWorkOpen(false)
-        }} /> : project ? <ProjectBoard key={project.id} project={project} uid={user.uid} initialPartId={workTarget} /> :
+        }} /> : project ? <ProjectBoard key={project.id} project={project} uid={user.uid} initialPartId={workTarget}
+          view={section} setView={setSection} /> :
           active || !ids ? !message && <p role="status">Loading projects…</p> :
             <section className="empty projects-empty glass">
               <FolderPlus size={29} aria-hidden="true" />
@@ -171,6 +195,7 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
               <button className="project-tab" aria-current={active === id ? 'page' : undefined}
                 onClick={() => {
                   setSelected(id)
+                  setSection('parts')
                   setWorkOpen(false)
                   setWorkTarget('')
                   navigator.current?.close()
@@ -205,7 +230,7 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
       {trash.length ? <ul className="members trash-list">
         {trash.map(item => <li key={item.id}>
           <strong>{item.title}</strong>
-          <ActionForm label="Restore" run={async () => { await setProjectDeleted(item.id, false); setSelected(item.id); setModal(null) }} />
+          <ActionForm label="Restore" run={async () => { await setProjectDeleted(item.id, false); setSelected(item.id); setSection('parts'); setWorkOpen(false); setModal(null) }} />
         </li>)}
       </ul> : <p className="modal-content">Trash is empty.</p>}
     </Modal>}
@@ -216,6 +241,7 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
         const { importBackup } = await import('./projectBackup')
         const id = await importBackup(user.uid, required(data, 'member', 'your display name'), file)
         setSelected(id)
+        setSection('parts')
         setWorkOpen(false)
         setWorkTarget('')
         setModal(null)
@@ -232,6 +258,7 @@ function Workspace({ user, onSettings }: { user: User; onSettings: () => void })
           ? await createProject(user.uid, name, required(data, 'title', 'a project name'), value(data, 'description'), value(data, 'template') === 'research')
           : await joinProject(user.uid, name, inviteCode(required(data, 'invite', 'an invite link or code')))
         setSelected(id)
+        setSection('parts')
         setWorkOpen(false)
         setWorkTarget('')
         closeProjectModal()

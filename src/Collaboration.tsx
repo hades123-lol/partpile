@@ -231,7 +231,10 @@ export function ProjectNotifications({ project, uid, parts, leader, openPart }: 
     setSeen(next)
   }
   return <>
-    <button className="button secondary" onClick={() => setOpen(true)}><Bell size={16} /> Notifications{unread.length > 0 && <strong className="notification-count">{unread.length}</strong>}</button>
+    <button className="icon-button notification-toggle" aria-label={unread.length ? 'Notifications, ' + unread.length + ' unread' : 'Notifications'}
+      title="Notifications" onClick={() => setOpen(true)}><Bell size={18} aria-hidden="true" />
+      {unread.length > 0 && <strong className="notification-count" aria-hidden="true">{Math.min(unread.length, 99)}</strong>}
+    </button>
     {open && <Modal title="Project notifications" onClose={() => setOpen(false)}>
       <div className="modal-content">
         {!items.length && <p>No project updates yet.</p>}

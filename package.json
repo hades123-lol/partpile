@@ -12,7 +12,6 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@fontsource-variable/manrope": "^5.3.0",
     "diff": "^9.0.0",
     "docx": "^9.16.2",
     "firebase": "^13.4.0",
