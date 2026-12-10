@@ -1,7 +1,7 @@
 import JSZip from 'jszip'
 import {
   addChecklistItem, addSource, createProject, getSources, listChecklist, listParts, listRevisions, loadPdf,
-  pdfLimit, publishImportedProject, reorderParts, reviewPart, savePart, setChecklistItem, setProjectDeleted,
+  fileLimit, loadFile, publishImportedProject, reorderParts, reviewPart, savePart, setChecklistItem, setProjectDeleted,
   startPart, statuses, submitPart, type CitationFields, type PdfAttachment, type Project, type Status,
 } from './data'
 import { safeDraftLink } from './ui'
@@ -11,7 +11,7 @@ const metadataLimit = 5 * 1024 * 1024
 const projectLimit = 100
 const attachmentLimit = 100
 type Attachment = { path: string; name: string; size: number }
-type SavedDraft = { text: string; link: string; pdf?: Attachment }
+type SavedDraft = { text: string; link: string; pdf?: Attachment; doc?: string; files?: Attachment[] }
 type SavedPart = {
   id: string; title: string; instructions: string; due: string; status: Status; feedback: string;
   checklist: { title: string; done: boolean }[]; drafts: SavedDraft[];
@@ -25,11 +25,11 @@ export async function exportBackup(project: Project) {
   const zip = new JSZip()
   let total = 0
   let attachments = 0
-  async function attach(file: PdfAttachment): Promise<Attachment> {
-    if (attachments >= attachmentLimit || total + file.size > bundleLimit - metadataLimit) throw new Error('This project exceeds the PDF backup limit.')
-    const path = 'pdf/' + attachments++ + '.pdf'
+  async function attach(file: { name: string; size: number }, load: () => Promise<Uint8Array>, prefix = 'pdf/', suffix = '.pdf'): Promise<Attachment> {
+    if (attachments >= attachmentLimit || total + file.size > bundleLimit - metadataLimit) throw new Error('This project exceeds the file backup limit.')
+    const path = prefix + attachments++ + suffix
     total += file.size
-    zip.file(path, await loadPdf(project.id, file))
+    zip.file(path, await load())
     return { path, name: file.name, size: file.size }
   }
   const backup: Backup = { format: 'partpile-v1', title: project.title, description: project.description, parts: [], sources: [] }
@@ -40,8 +40,14 @@ export async function exportBackup(project: Project) {
     if (checklist.length > 100 || revisions.length > 100) throw new Error('A part exceeds the backup limit of 100 drafts or requirements.')
     const drafts: SavedDraft[] = []
     for (const draft of revisions) {
-      const { text, link } = draft
-      drafts.push({ text, link, pdf: draft.pdf && await attach({ ...draft.pdf, part: part.id, revision: draft.id }) })
+      const { text, link, doc } = draft
+      const saved: SavedDraft = { text, link, ...(doc && { doc }) }
+      if (draft.pdf) { const info: PdfAttachment = { ...draft.pdf, part: part.id, revision: draft.id }; saved.pdf = await attach(info, () => loadPdf(project.id, info)) }
+      if (draft.files?.length) {
+        saved.files = []
+        for (const [slot, info] of draft.files.entries()) saved.files.push(await attach(info, () => loadFile(project.id, part.id, draft.id, slot, info), 'files/', '.bin'))
+      }
+      drafts.push(saved)
     }
     backup.parts.push({ id: part.id, title: part.title, instructions: part.instructions, due: part.due,
       status: part.status, feedback: part.feedback, checklist: checklist.map(({ title, done }) => ({ title, done })), drafts })
@@ -49,7 +55,7 @@ export async function exportBackup(project: Project) {
   for (const source of sources) {
     const { title, citation, notes, link, part, apa } = source
     backup.sources.push({ title, citation, notes, link, part, apa,
-      pdf: source.pdf && await attach({ ...source.pdf, source: source.id }) })
+      pdf: source.pdf && await attach(source.pdf, () => loadPdf(project.id, { ...source.pdf!, source: source.id })) })
   }
   const metadata = new TextEncoder().encode(JSON.stringify(backup))
   if (metadata.length > metadataLimit) throw new Error('The project has too much text for a single backup.')
@@ -111,17 +117,18 @@ async function readBackup(file: File) {
   if (root.format !== 'partpile-v1') throw invalid()
   const files = new Map<string, File>()
   const pending = new Map<string, Attachment>()
-  const parsedPdf = (input: unknown) => {
+  const parsedFile = (input: unknown, pattern: RegExp) => {
     if (input === undefined) return undefined
     const value = object(input)
     const path = string(value.path, 30)
     const { size } = value
-    if (!/^pdf\/\d{1,3}\.pdf$/.test(path) || pending.has(path) ||
-      typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > pdfLimit) throw invalid()
+    if (!pattern.test(path) || pending.has(path) ||
+      typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > fileLimit) throw invalid()
     const attachment = { path, size, name: string(value.name, 160, true) }
     pending.set(path, attachment)
     return attachment
   }
+  const parsedPdf = (input: unknown) => parsedFile(input, /^pdf\/\d{1,3}\.pdf$/)
   const ids = new Set<string>()
   const parts = array(root.parts, projectLimit).map((input): SavedPart => {
     const part = object(input)
@@ -132,8 +139,10 @@ async function readBackup(file: File) {
     ids.add(id)
     const drafts = array(part.drafts, 100).map(input => {
       const draft = object(input)
-      const value = { text: string(draft.text, 20000), link: url(draft.link), pdf: parsedPdf(draft.pdf) }
-      if (!value.text && !value.link && !value.pdf) throw invalid()
+      const files = draft.files === undefined ? undefined : array(draft.files, 3).map(item => parsedFile(item, /^files\/\d{1,3}\.bin$/)!)
+      const value = { text: string(draft.text, 20000), link: url(draft.link), pdf: parsedPdf(draft.pdf),
+        ...(draft.doc !== undefined && { doc: string(draft.doc, 800_000) }), ...(files?.length && { files }) }
+      if (!value.text && !value.link && !value.pdf && !value.files) throw invalid()
       return value
     })
     if ((status === 'Approved' || status === 'Needs revision' || status === 'Submitted') !== (drafts.length > 0)) throw invalid()
@@ -158,10 +167,19 @@ async function readBackup(file: File) {
   if (pending.size > attachmentLimit || total > bundleLimit - metadataLimit) throw invalid()
   for (const attachment of pending.values()) {
     const bytes = await readEntry(zip, attachment.path, attachment.size)
-    if (bytes.length !== attachment.size || new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-') throw invalid()
-    files.set(attachment.path, new File([bytes], attachment.name, { type: 'application/pdf' }))
+    const isPdf = attachment.path.startsWith('pdf/')
+    if (bytes.length !== attachment.size || (isPdf && new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-')) throw invalid()
+    files.set(attachment.path, new File([bytes], attachment.name, { type: isPdf ? 'application/pdf' : guessType(attachment.name) }))
   }
   return { title: string(root.title, 100, true), description: string(root.description, 300), parts, sources, files }
+}
+
+function guessType(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  return ({ pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ppt: 'application/vnd.ms-powerpoint',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', txt: 'text/plain' } as Record<string, string>)[ext] ?? 'application/octet-stream'
 }
 
 export async function importBackup(uid: string, name: string, file: File) {
@@ -181,7 +199,10 @@ export async function importBackup(uid: string, name: string, file: File) {
         if (item.done) await setChecklistItem(id, next, itemId, true)
       }
       let latest = ''
-      for (const draft of part.drafts) latest = await submitPart(id, next, uid, draft.text, draft.link, attachment(draft.pdf))
+      for (const draft of part.drafts) {
+        const files = [attachment(draft.pdf), ...(draft.files ?? []).map(item => attachment(item))].filter((item): item is File => Boolean(item))
+        latest = await submitPart(id, next, uid, draft.text, draft.link, files, draft.doc ?? '')
+      }
       if (part.status === 'Approved' || part.status === 'Needs revision') {
         await reviewPart(id, next, latest, part.status, part.feedback)
       }

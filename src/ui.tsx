@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { LoaderCircle, X } from 'lucide-react'
-import type { Status } from './data'
+import { useEffect, type ReactNode } from 'react'
 
 export function errorMessage(error: unknown) {
   const code = typeof error === 'object' && error && 'code' in error ? error.code : ''
@@ -22,60 +20,6 @@ export function errorMessage(error: unknown) {
   }
 }
 
-export function Logo() {
-  return <img className="logo" src="/partpile-logo.png" width="138" height="48" alt="Partpile" />
-}
-
-export function StatusBadge({ status }: { status: Status }) {
-  return <span className="status" data-status={status}>{status}</span>
-}
-
-export function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = ref.current
-    element?.showModal()
-    return () => element?.close()
-  }, [])
-  return <dialog className={wide ? 'wide-modal' : undefined} aria-label={title} ref={ref} onCancel={event => { event.preventDefault(); onClose() }}>
-    <header className="modal-head"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Close"><X size={20} /></button></header>
-    {children}
-  </dialog>
-}
-
-export function ActionForm({ label, run, children, danger = false }: {
-  label: string; run: (values: FormData) => Promise<void>; children?: ReactNode; danger?: boolean
-}) {
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    const values = new FormData(event.currentTarget)
-    setBusy(true)
-    setMessage('')
-    try { await run(values) }
-    catch (error) { setMessage(errorMessage(error)) }
-    finally { setBusy(false) }
-  }
-  return <form className="action-form" onSubmit={submit} aria-busy={busy}>
-    <fieldset disabled={busy}>{children}
-      {message && <p role="alert" className="error">{message}</p>}
-      <button className={'button ' + (danger ? 'danger' : 'primary')} type="submit">{busy && <LoaderCircle className="spin" size={17} aria-hidden="true" />}{label}</button>
-    </fieldset>
-  </form>
-}
-
-export function value(data: FormData, key: string) {
-  return String(data.get(key) ?? '').trim()
-}
-
-export function required(data: FormData, key: string, label: string) {
-  const result = value(data, key)
-  if (!result) throw new Error('Enter ' + label + '.')
-  return result
-}
-
 export function inviteCode(input: string) {
   try { return new URL(input).searchParams.get('join') ?? '' }
   catch { return input }
@@ -86,4 +30,23 @@ export function safeDraftLink(link: string) {
     const url = new URL(link)
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
   } catch { return '' }
+}
+
+/** Bottom sheet used for pickers, menus and small confirmations. */
+export function Sheet({ title, onClose, children, action, tall = false, hint }: {
+  title: string; onClose: () => void; children: ReactNode; action?: ReactNode; tall?: boolean; hint?: string
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  return <>
+    <div className="sheet-dim" onPointerDown={event => event.preventDefault()} onClick={onClose} />
+    <div className={'sheet' + (tall ? ' tall' : '')} role="dialog" aria-label={title} onPointerDown={event => { if (!(event.target as HTMLElement).closest('input,textarea,select')) event.preventDefault() }}>
+      <div className="sheet-head"><h2>{title}</h2>{action}</div>
+      {hint && <p className="sheet-hint">{hint}</p>}
+      <div className="sheet-body">{children}</div>
+    </div>
+  </>
 }

@@ -22,6 +22,36 @@ service cloud.firestore {
         && text(data.pdf.name, 160) && data.pdf.name.size() > 0
         && data.pdf.size is int && data.pdf.size > 0 && data.pdf.size <= 5242880);
     }
+    function validDoc(data) { return !('doc' in data) || (data.doc is string && data.doc.size() <= 800000); }
+    function validFile(file) {
+      return file is map && file.keys().hasOnly(['name', 'size', 'type']) && text(file.name, 160) && file.name.size() > 0
+        && file.size is int && file.size > 0 && file.size <= 26214400 && text(file.type, 100);
+    }
+    function validFiles(data) {
+      return !('files' in data) || (data.files is list && data.files.size() <= 3
+        && (data.files.size() < 1 || validFile(data.files[0]))
+        && (data.files.size() < 2 || validFile(data.files[1]))
+        && (data.files.size() < 3 || validFile(data.files[2])));
+    }
+    function validFileChunk(path, slot, index) {
+      let parent = getAfter(path).data;
+      let remaining = parent.files[int(slot)].size - int(index) * 524288;
+      return parent.author == request.auth.uid && 'files' in parent && int(slot) < parent.files.size()
+        && request.resource.data.keys().hasOnly(['data']) && request.resource.data.data is bytes
+        && remaining > 0 && request.resource.data.data.size() == (remaining > 524288 ? 524288 : remaining);
+    }
+    function validPaper(paper) {
+      return paper is map && paper.keys().hasOnly(['font', 'size', 'line', 'after', 'indent', 'margin', 'page', 'orientation', 'numbers'])
+        && paper.font in ['Times New Roman', 'Arial', 'Georgia', 'Calibri', 'Cambria']
+        && paper.size is number && paper.size >= 8 && paper.size <= 16
+        && paper.line is number && paper.line >= 1 && paper.line <= 3
+        && paper.after is number && paper.after >= 0 && paper.after <= 24
+        && paper.indent is bool
+        && paper.margin is number && paper.margin >= 0.5 && paper.margin <= 2
+        && paper.page in ['Short', 'A4', 'Legal']
+        && paper.orientation in ['portrait', 'landscape']
+        && paper.numbers in ['none', 'top-right', 'bottom-center'];
+    }
     function https(value) { return value == '' || value.matches('^https://[^ ]+$'); }
     function validChunk(path, index) {
       let parent = getAfter(path).data;
@@ -46,6 +76,7 @@ service cloud.firestore {
       return text(value.title, 100) && value.title.size() > 0 && text(value.instructions, 3000)
         && (value.due == '' || (value.due is string && value.due.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
         && text(value.assignee, 128) && (value.assignee == '' || exists(memberPath(id, value.assignee)))
+        && (!('words' in value) || (value.words is int && value.words >= 0 && value.words <= 100000))
         && allowedCoauthors(id, value);
     }
     match /invites/{invite} {
@@ -70,7 +101,8 @@ service cloud.firestore {
     match /projects/{id} {
       allow get: if member(id);
       allow create: if signedIn() && code(id)
-        && request.resource.data.keys().hasOnly(['title', 'description', 'ownerId', 'inviteCode', 'createdAt', 'partOrder'])
+        && request.resource.data.keys().hasOnly(['title', 'description', 'due', 'ownerId', 'inviteCode', 'createdAt', 'partOrder'])
+        && text(request.resource.data.get('due', ''), 10)
         && validOrder(request.resource.data.get('partOrder', []))
         && text(request.resource.data.title, 100) && request.resource.data.title.size() > 0
         && text(request.resource.data.description, 300) && request.resource.data.ownerId == request.auth.uid
@@ -90,7 +122,9 @@ service cloud.firestore {
           && (request.resource.data.coLeader == '' || (request.resource.data.coLeader != request.auth.uid
             && exists(memberPath(id, request.resource.data.coLeader)))))
         || (leader(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['partOrder'])
-          && validOrder(request.resource.data.partOrder));
+          && validOrder(request.resource.data.partOrder))
+        || (workingMember(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paper'])
+          && validPaper(request.resource.data.paper));
       match /members/{uid} {
         allow read: if activeMember(id);
         allow get: if signedIn() && request.auth.uid == uid;
@@ -110,6 +144,11 @@ service cloud.firestore {
         allow create: if owner(id) && writable(get(projectPath(id)).data) && uid != request.auth.uid
           && request.resource.data.keys().hasOnly(['removedAt']) && timed(request.resource.data.removedAt)
           && exists(memberPath(id, uid)) && !existsAfter(memberPath(id, uid));
+      }
+      match /meetings/{entry}/going/{who} {
+        allow read: if activeMember(id);
+        allow create, update: if workingMember(id) && who == request.auth.uid
+          && request.resource.data.keys().hasOnly(['going']) && request.resource.data.going is bool;
       }
       match /{channel}/{entry} {
         function entryChannel() { return channel in ['chat', 'defense', 'meetings', 'comments']; }
@@ -131,6 +170,9 @@ service cloud.firestore {
         allow update: if channel == 'meetings' && leader(id) && resource.data.part == ''
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['part'])
           && code(request.resource.data.part) && existsAfter(partPath(id, request.resource.data.part));
+        allow update: if (channel == 'comments' || channel == 'defense') && workingMember(id)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved'])
+          && request.resource.data.resolved is bool;
         allow update: if channel == 'chat' && leader(id)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
           && request.resource.data.pinned is bool;
@@ -140,7 +182,7 @@ service cloud.firestore {
         allow create: if signedIn()
           && ((getAfter(projectPath(id)).data.ownerId == request.auth.uid && writable(getAfter(projectPath(id)).data)) || leader(id))
           && editFields(id, request.resource.data)
-          && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'coauthors', 'due', 'status', 'latest', 'version', 'feedback', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['title', 'instructions', 'assignee', 'coauthors', 'due', 'words', 'status', 'latest', 'version', 'feedback', 'createdAt'])
           && request.resource.data.status == 'To do' && request.resource.data.latest == ''
           && request.resource.data.version == 0 && request.resource.data.feedback == ''
           && timed(request.resource.data.createdAt);
@@ -159,7 +201,7 @@ service cloud.firestore {
             && getAfter(revisionPath(id, part, next.latest)).data.author == request.auth.uid;
         }
         allow update: if (leader(id) && (
-            (changedOnly(['title', 'instructions', 'assignee', 'coauthors', 'due']) && editFields(id, request.resource.data))
+            (changedOnly(['title', 'instructions', 'assignee', 'coauthors', 'due', 'words']) && editFields(id, request.resource.data))
             || (changedOnly(['status', 'feedback']) && resource.data.status == 'Submitted'
               && request.resource.data.status in ['Approved', 'Needs revision']
               && text(request.resource.data.feedback, 2000)
@@ -181,17 +223,28 @@ service cloud.firestore {
         match /revisions/{revision} {
           allow read: if activeMember(id);
           allow create: if workingMember(id) && assignedTo(get(partPath(id, part)).data, request.auth.uid)
-            && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt', 'pdf'])
+            && request.resource.data.keys().hasOnly(['author', 'text', 'link', 'version', 'createdAt', 'pdf', 'doc', 'files', 'note'])
+            && (!('note' in request.resource.data) || text(request.resource.data.note, 1000))
             && request.resource.data.author == request.auth.uid && timed(request.resource.data.createdAt)
             && text(request.resource.data.text, 20000) && text(request.resource.data.link, 2000)
-            && (request.resource.data.text.size() > 0 || request.resource.data.link.size() > 0 || 'pdf' in request.resource.data)
-            && validPdf(request.resource.data) && https(request.resource.data.link)
+            && (request.resource.data.text.size() > 0 || request.resource.data.link.size() > 0 || 'pdf' in request.resource.data
+              || ('files' in request.resource.data && request.resource.data.files.size() > 0))
+            && validPdf(request.resource.data) && validDoc(request.resource.data) && validFiles(request.resource.data)
+            && https(request.resource.data.link)
             && request.resource.data.version == get(partPath(id, part)).data.version + 1
             && getAfter(partPath(id, part)).data.latest == revision
             && getAfter(partPath(id, part)).data.version == request.resource.data.version;
           match /pdfChunks/{index} {
             allow get: if activeMember(id);
             allow create: if workingMember(id) && index.matches('^[0-9]$') && validChunk(revisionPath(id, part, revision), index);
+          }
+          match /fileChunks/{slot}/parts/{index} {
+            allow get: if activeMember(id);
+            allow create: if workingMember(id) && slot.matches('^[0-2]$') && index.matches('^[0-9]{1,2}$')
+              && validFileChunk(revisionPath(id, part, revision), slot, index);
+            allow update: if workingMember(id) && slot.matches('^[0-2]$') && index.matches('^[0-9]{1,2}$')
+              && validFileChunk(revisionPath(id, part, revision), slot, index)
+              && request.resource.data == resource.data;
           }
         }
       }

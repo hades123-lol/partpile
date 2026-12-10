@@ -1,0 +1,40 @@
+/* ---- the paper itself ---- */
+.paper-view, .paper-scroll { overflow-x: hidden }
+.paper-holder { position: relative; margin: 0 auto }
+.paper-wrap { position: absolute; left: 0; top: 0; transform-origin: 0 0 }
+.paper-sheet { position: absolute; left: 0; background: #fff; border-radius: 2px; box-shadow: 0 0 0 1px #14161e1f, 0 18px 30px -18px #14161e88; pointer-events: none }
+.paper-num { position: absolute; color: #111; line-height: 1 }
+.paper-layer { position: absolute; left: 0; top: 0; pointer-events: none }
+.paper-layer.behind { z-index: 1 }
+.paper-layer.front { z-index: 3 }
+.paper-img { background-repeat: no-repeat; touch-action: pan-y pinch-zoom }
+.paper-layer.front .paper-img { pointer-events: auto }
+.paper-img.on { touch-action: none; cursor: move }
+.paper-root { position: relative; z-index: 2; box-sizing: border-box; color: #111; background: transparent; outline: none; word-wrap: break-word; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; caret-color: var(--hot, #eb4b19); white-space: normal }
+.paper-root p, .paper-root h1, .paper-root h2, .paper-root h3, .paper-root li { margin: 0 0 var(--after, 0); min-height: 1em }
+.paper-root p { text-indent: var(--indent, 0) }
+.paper-root p[data-cont] { text-indent: 0 }
+.paper-root [data-more] { margin-bottom: 0 }
+.paper-root p[data-more][style*="justify"] { text-align-last: justify }
+.paper-root h1, .paper-root h2, .paper-root h3 { font-weight: 700; text-indent: 0 }
+.paper-root h1 { font-size: 1.33em; text-align: center }
+.paper-root h2 { font-size: 1.17em }
+.paper-root h3 { font-size: 1em; font-style: italic }
+.paper-root ul, .paper-root ol { margin: 0; padding: 0 0 0 48px }
+.paper-root li { text-indent: 0 }
+.paper-root a { color: #1b5fbf; text-decoration: underline }
+.paper-root img { vertical-align: bottom; max-width: 100% }
+.paper-root img.sel { outline: 2px solid var(--hot, #eb4b19) }
+.paper-root .pgap { display: block; pointer-events: none; -webkit-user-select: none; user-select: none }
+.paper-root .pb { position: relative; display: block; -webkit-user-select: none; user-select: none; height: 1px }
+.paper-root .pb::before { content: ""; position: absolute; left: 0; right: 0; top: 0; border-top: 1.5px dashed #1c1e2255 }
+.paper-root .pb::after { content: "Page break"; position: absolute; left: 50%; top: 0; translate: -50% -50%; background: #fff; padding: 0 10px; font: 600 12px Geist, system-ui, sans-serif; color: #6b6f77; text-indent: 0 }
+.paper-root ::selection { background: #eb4b1938 }
+
+/* ---- picture handles ---- */
+.paper-box { position: absolute; z-index: 5; border: 2px solid var(--hot, #eb4b19); pointer-events: none }
+.paper-handle { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px var(--hot, #eb4b19), 0 2px 6px #0004; pointer-events: auto; touch-action: none }
+.paper-handle[data-c="tl"] { left: 0; top: 0; cursor: nwse-resize }
+.paper-handle[data-c="tr"] { left: 100%; top: 0; cursor: nesw-resize }
+.paper-handle[data-c="bl"] { left: 0; top: 100%; cursor: nesw-resize }
+.paper-handle[data-c="br"] { left: 100%; top: 100%; cursor: nwse-resize }

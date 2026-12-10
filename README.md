@@ -22,7 +22,7 @@ Set `VITE_USE_FIREBASE_EMULATOR=true` in `.env.local`. Emulator mode is restrict
 
 Pushes to `main` in the connected GitHub repository deploy the frontend to [Partpile](https://partpile.vercel.app/). Firestore rule and index changes deploy through the Firebase CLI.
 
-Invites are private links that grant project access to signed-in recipients. External links retain the permissions set by their document provider. Project members can view and download attached PDFs. Each PDF can be up to 5 MiB and uses the project's Firestore storage and transfer quotas.
+Invites are private links that grant project access to signed-in recipients. External links retain the permissions set by their document provider. Project members can view and download attached PDFs. Each attached file can be up to 25 MiB (50 MiB per submission, 3 files) and uses the project's Firestore storage and transfer quotas.
 
 Project chat, paragraph comments, meeting notes, and the defense plan are shared with project members. Chat shows the latest 80 messages. Unsent text and links, notification read markers, and theme preferences are stored in the current browser. The final Word submission can include a title page, a table of contents updated by Word, and a reference list from shared sources.
 

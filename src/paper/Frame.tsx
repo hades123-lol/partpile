@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react'
+import type { PaperFormat } from '../data'
+import { layoutPages } from './layout'
+import { GAP, LINE_FACTOR, fontStack, pageSize, pageTop, sanitizeHtml, totalHeight, type PaperImage } from './model'
+import './paper.css'
+
+export function useFitScale(ref: RefObject<HTMLElement | null>, width: number, zoom: 'fit' | '100') {
+  const [scale, setScale] = useState(0.45)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = () => {
+      const available = el.clientWidth
+      if (available > 0) setScale(zoom === '100' ? 1 : Math.min(1.4, Math.max(0.2, available / width)))
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref, width, zoom])
+  return scale
+}
+
+export function rootStyle(format: PaperFormat): CSSProperties {
+  const m = format.margin * 96
+  const { w } = pageSize(format)
+  return {
+    width: w, padding: m,
+    fontFamily: fontStack[format.font], fontSize: format.size + 'pt', lineHeight: format.line * LINE_FACTOR,
+    ['--after' as string]: format.after * (96 / 72) + 'px',
+    ['--indent' as string]: format.indent ? '48px' : '0px',
+  }
+}
+
+export function imageBox(image: PaperImage, format: PaperFormat): CSSProperties {
+  return {
+    position: 'absolute', left: image.x, top: pageTop(format, image.page) + image.y,
+    width: image.w, height: image.h, opacity: image.opacity,
+  }
+}
+
+type FrameProps = {
+  format: PaperFormat; pages: number; scale: number; images: PaperImage[]
+  rootRef: RefObject<HTMLDivElement | null>; editable: boolean
+  selectedId?: string | null
+  onPickImage?: (id: string) => void
+  onImageDown?: (event: RPointerEvent<HTMLElement>, image: PaperImage) => void
+  rootProps?: Record<string, unknown>
+  overlay?: ReactNode
+  spell?: boolean
+}
+
+/** The stack of white sheets, picture layers and the text itself. */
+export function PaperFrame(p: FrameProps) {
+  const { format, pages, scale } = p
+  const { w, h } = pageSize(format)
+  const m = format.margin * 96
+  const total = totalHeight(format, pages)
+  const numberStyle = (): CSSProperties => format.numbers === 'bottom-center'
+    ? { bottom: m / 2 - 8, left: 0, right: 0, textAlign: 'center' }
+    : { top: m / 2 - 8, right: m }
+  const layer = (name: 'behind' | 'front') => (
+    <div className={'paper-layer ' + name} style={{ width: w, height: total }}>
+      {p.images.filter(image => image.layer === name).map(image => (
+        <div key={image.id} className={'paper-img' + (p.selectedId === image.id ? ' on' : '')} data-id={image.id}
+          style={{ ...imageBox(image, format), backgroundImage: `url(${image.src})`, backgroundSize: '100% 100%' }}
+          onPointerDown={event => p.onImageDown?.(event, image)}
+          onClick={() => p.onPickImage?.(image.id)} role="img" aria-label={image.name} />
+      ))}
+    </div>
+  )
+  return (
+    <div className="paper-holder" style={{ width: w * scale, height: total * scale }}>
+      <div className="paper-wrap" style={{ width: w, height: total, transform: `scale(${scale})` }}>
+        {Array.from({ length: pages }, (_, i) => (
+          <div className="paper-sheet" key={i} style={{ top: i * (h + GAP), width: w, height: h }}>
+            {format.numbers !== 'none' && <span className="paper-num" style={{ ...numberStyle(), fontFamily: fontStack[format.font], fontSize: format.size + 'pt' }}>{i + 1}</span>}
+          </div>
+        ))}
+        {layer('behind')}
+        <div ref={p.rootRef} className="paper-root" style={{ ...rootStyle(format), minHeight: total }}
+          contentEditable={p.editable} suppressContentEditableWarning spellCheck={p.spell ?? false}
+          role={p.editable ? 'textbox' : 'document'} aria-multiline="true" aria-label="Paper"
+          data-gramm="false" {...p.rootProps} />
+        {layer('front')}
+        {p.overlay}
+      </div>
+    </div>
+  )
+}
+
+/** Puts picture sources on inline pictures and runs the page layout. */
+export function syncInline(root: HTMLElement, images: PaperImage[]) {
+  root.querySelectorAll<HTMLImageElement>('img[data-img]').forEach(img => {
+    const image = images.find(item => item.id === img.getAttribute('data-img'))
+    if (!image) { img.remove(); return }
+    if (img.getAttribute('src') !== image.src) img.setAttribute('src', image.src)
+    img.alt = image.name
+    img.draggable = false
+    img.style.width = image.w + 'px'
+    img.style.height = image.h + 'px'
+    img.style.opacity = String(image.opacity)
+  })
+}
+
+/** Read-only paper used for drafts, revisions and what reviewers see. */
+/** Paragraph groups in the same order as plainText(): continuation fragments belong to the paragraph before them. */
+function paragraphs(root: HTMLElement) {
+  const out: HTMLElement[][] = []
+  root.querySelectorAll<HTMLElement>('p,h1,h2,h3,li').forEach(el => {
+    if (el.hasAttribute('data-cont')) { out.at(-1)?.push(el); return }
+    if ((el.textContent ?? '').trim()) out.push([el])
+  })
+  return out
+}
+
+export function PaperView({ html, images, format, zoom = 'fit', onPages, onPick, picked }: {
+  html: string; images: PaperImage[]; format: PaperFormat; zoom?: 'fit' | '100'; onPages?: (pages: number) => void
+  onPick?: (index: number) => void; picked?: number
+}) {
+  const pickedRef = useRef(picked)
+  pickedRef.current = picked
+  const box = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [pages, setPages] = useState(1)
+  const { w } = pageSize(format)
+  const scale = useFitScale(box, w, zoom)
+  const run = useCallback(() => {
+    const root = rootRef.current
+    if (!root) return
+    root.innerHTML = sanitizeHtml(html)
+    syncInline(root, images)
+    const count = layoutPages(root, format)
+    setPages(count)
+    onPages?.(count)
+    if (pickedRef.current !== undefined) paragraphs(root)[pickedRef.current]?.forEach(el => el.setAttribute('data-picked', '1'))
+  }, [html, images, format, onPages])
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    root.querySelectorAll('[data-picked]').forEach(el => el.removeAttribute('data-picked'))
+    if (picked !== undefined) paragraphs(root)[picked]?.forEach(el => el.setAttribute('data-picked', '1'))
+  }, [picked, html])
+  useLayoutEffect(() => { run() }, [run])
+  useEffect(() => {
+    const pending = document.fonts?.ready
+    if (pending) void pending.then(run)
+    const root = rootRef.current
+    if (!root) return
+    const imgs = Array.from(root.querySelectorAll('img'))
+    imgs.forEach(img => img.addEventListener('load', run, { once: true }))
+  }, [run])
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (root) setPages(layoutPages(root, format))
+  }, [scale, format])
+  return <div className="paper-view" ref={box} onClick={onPick ? event => {
+    const root = rootRef.current
+    const hit = (event.target as HTMLElement).closest<HTMLElement>('p,h1,h2,h3,li')
+    if (!root || !hit || !root.contains(hit)) return
+    const index = paragraphs(root).findIndex(group => group.includes(hit))
+    if (index >= 0) onPick(index)
+  } : undefined}>
+    <PaperFrame format={format} pages={pages} scale={scale} images={images} rootRef={rootRef} editable={false} />
+  </div>
+}

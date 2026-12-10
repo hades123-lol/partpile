@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
+import './app.css'
 import { App } from './App'
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
