@@ -63,6 +63,15 @@ export function ProjectPage({ id }: { id: string }) {
     { label: 'Deadlines', icon: <CalendarDays size={20} />, onClick: () => push({ n: 'deadlines', id }) },
     { label: 'Defense prep', icon: <GraduationCap size={20} />, onClick: () => push({ n: 'defense', id }) },
     { label: 'Download paper', sub: 'Merge parts into PDF, Word or text', icon: <Download size={20} />, onClick: () => push({ n: 'download', id }) },
+    { label: 'Teacher report', sub: 'PDF of who did which part and when', icon: <FileText size={20} />, onClick: () => void (async () => {
+      try {
+        say('Making the report…')
+        const lists = await Promise.all(parts.map(async part => [part.id, part.latest || part.version ? await listRevisions(id, part.id) : []] as const))
+        const { buildReport } = await import('../report')
+        saveDownload(await buildReport({ project, parts, members, revisions: Object.fromEntries(lists) }), safeName(project.title) + ' - report.pdf')
+        say('Report saved')
+      } catch (error) { say(error instanceof Error ? error.message : 'The report could not be made.', undefined, true) }
+    })() },
     { label: 'Reorder parts', icon: <ListOrdered size={20} />, hidden: !leader || parts.length < 2, onClick: () => push({ n: 'reorder', id }) },
     { label: 'Back up project', icon: <Copy size={20} />, onClick: () => void (async () => {
       try {

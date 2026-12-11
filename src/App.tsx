@@ -3,7 +3,7 @@ import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, type User } fr
 import { Folder, House, ListChecks, Settings as Gear } from 'lucide-react'
 import { auth } from './data'
 import { errorMessage } from './ui'
-import { NavProvider, useNav, type Route, type Tab } from './nav'
+import { NavProvider, leaving, useNav, type Route, type Tab } from './nav'
 import { DataProvider, useNotifications } from './store'
 import { Busy, ToastProvider, useOnline, useSyncing } from './kit'
 import { ThemeContext, useThemeState } from './Settings'
@@ -71,6 +71,16 @@ const tabs: { id: Tab; label: string; Icon: typeof House }[] = [
   { id: 'work', label: 'My work', Icon: ListChecks }, { id: 'settings', label: 'Settings', Icon: Gear },
 ]
 
+/** New pages slide in from the right once, when they open. */
+function slideIn(el: HTMLDivElement | null) {
+  if (!el || el.dataset.in) return
+  el.dataset.in = '1'
+  el.classList.add('enter')
+  const done = () => el.classList.remove('enter')
+  el.addEventListener('animationend', done, { once: true })
+  window.setTimeout(done, 500)
+}
+
 function Shell() {
   const { stack, tab, setTab } = useNav()
   const online = useOnline()
@@ -85,11 +95,32 @@ function Shell() {
     url.searchParams.delete('join')
     history.replaceState(history.state, '', url)
   }, [])
+  useEffect(() => {
+    // A copy of the closing page slides out to the right while the real one is already gone.
+    leaving.hook = () => {
+      const layers = Array.from(document.querySelectorAll<HTMLElement>('.app > .layer:not([hidden])'))
+      const top = layers.at(-1)
+      if (!top || top.classList.contains('ghost')) return
+      const ghost = top.cloneNode(true) as HTMLElement
+      ghost.classList.remove('enter')
+      ghost.classList.add('ghost')
+      ghost.setAttribute('aria-hidden', 'true')
+      ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'))
+      top.parentElement?.appendChild(ghost)
+      const from = top.querySelectorAll<HTMLElement>('.scroll, .paper-scroll, .tools-scroll')
+      const to = ghost.querySelectorAll<HTMLElement>('.scroll, .paper-scroll, .tools-scroll')
+      from.forEach((el, k) => { if (to[k]) to[k].scrollTop = el.scrollTop })
+      window.setTimeout(() => ghost.remove(), 340)
+    }
+    return () => { leaving.hook = null }
+  }, [])
   return <>
     <div className="layer" hidden={stack.length > 0}>
-      {tab === 'today' && <Today />}{tab === 'projects' && <ProjectsTab />}{tab === 'work' && <MyWork />}{tab === 'settings' && <SettingsTab />}
+      <div className="tabfade" key={tab}>
+        {tab === 'today' && <Today />}{tab === 'projects' && <ProjectsTab />}{tab === 'work' && <MyWork />}{tab === 'settings' && <SettingsTab />}
+      </div>
     </div>
-    {stack.map((route, index) => <div className="layer" key={index + route.n} hidden={index < stack.length - 1}><Screen route={route} /></div>)}
+    {stack.map((route, index) => <div className="layer" key={index + route.n} hidden={index < stack.length - 1} ref={slideIn}><Screen route={route} /></div>)}
     {showNav && <nav className="nav" aria-label="Main">
       {tabs.map(({ id, label, Icon }) => <button key={id} className={active === id ? 'on' : ''} aria-current={active === id ? 'page' : undefined} onClick={() => setTab(id)}>
         <Icon />{label}{id === 'work' && unread.length > 0 && <span className="b" aria-label="New updates" />}

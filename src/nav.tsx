@@ -34,6 +34,8 @@ type Nav = {
   stack: Route[]; tab: Tab; setTab: (tab: Tab) => void
   push: (route: Route) => void; pop: () => void; replace: (route: Route) => void; home: () => void
 }
+/** Set by the app shell so the page that is closing can slide away instead of vanishing. */
+export const leaving: { hook: (() => void) | null } = { hook: null }
 const Ctx = createContext<Nav>(null as unknown as Nav)
 export const useNav = () => useContext(Ctx)
 
@@ -47,7 +49,7 @@ export function NavProvider({ children, initial }: { children: ReactNode; initia
     if (initial) history.pushState({ d: 1 }, '')
     const onPop = (event: PopStateEvent) => {
       const depth = typeof event.state?.d === 'number' ? event.state.d : 0
-      if (ref.current.length > depth) setStack(ref.current.slice(0, depth))
+      if (ref.current.length > depth) { leaving.hook?.(); setStack(ref.current.slice(0, depth)) }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)

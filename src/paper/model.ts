@@ -41,6 +41,7 @@ export function normalizeFormat(input: Partial<PaperFormat> | undefined): PaperF
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 export function pageSize(f: PaperFormat) {
+  if (f.view) return { w: f.view, h: 100000 }
   const [w, h] = dims[f.page]
   return f.orientation === 'landscape' ? { w: h, h: w } : { w, h }
 }

@@ -4,9 +4,10 @@ import {
   IndentDecrease, IndentIncrease, Italic, Layers, Link as LinkIcon, List, ListOrdered, Minus, Omega, Plus, Redo2, RemoveFormatting, Replace, RotateCw,
   LayoutGrid, Search, SeparatorHorizontal, Strikethrough, Subscript, Superscript, Trash2, Type, Underline, Undo2, X, FilePlus2, Hash, ZoomIn, SpellCheck, Image as ImageIcon, FileText, Copy,
 } from 'lucide-react'
+import { diffChars } from 'diff'
 import { defaultPaper, type PaperFormat } from '../data'
 import { Sheet } from '../ui'
-import { PaperFrame, syncInline, useFitScale } from './Frame'
+import { PaperFrame, syncInline, useFitScale, useWidth, viewFormat, type Zoom } from './Frame'
 import { clearLayout, layoutPages, restoreSelection, saveSelection } from './layout'
 import { cropSource, pictureFromFile, rotateSource } from './images'
 import {
@@ -67,7 +68,36 @@ type Props = {
   onDraft: (doc: string, text: string) => void
   onFormat: (format: PaperFormat) => void
   onAddSource?: () => void
+  /** Gives the co-writing sync a way to read and update the paper while someone is typing. */
+  bind?: (api: EditorApi | null) => void
 }
+
+export type EditorApi = {
+  /** The paper as the author wrote it, plus the top-level block the caret is in (-1 when it isn't in the paper). */
+  read: () => { html: string; images: PaperImage[]; caret: number }
+  /**
+   * Replaces the content with merged text. Does nothing and returns false if the paper changed since `expect`
+   * was read, or while an IME is composing. `move` maps an old block index to the merged one.
+   */
+  write: (next: { html: string; images: PaperImage[] }, expect: string, move: (old: number) => number) => boolean
+}
+
+const topBlocks = (root: HTMLElement) => Array.from(root.children).filter(el => !el.classList.contains('pgap') && !el.hasAttribute('data-cont')) as HTMLElement[]
+/** Where a caret at `offset` of the old text ends up once the text has changed around it. */
+function carry(before: string, after: string, offset: number) {
+  if (before === after) return offset
+  let o = 0
+  let n = 0
+  for (const part of diffChars(before, after)) {
+    const length = part.value.length
+    if (part.added) { n += length; continue }
+    if (part.removed) { if (o + length > offset) return n; o += length; continue }
+    if (o + length >= offset) return n + (offset - o)
+    o += length; n += length
+  }
+  return n
+}
+const blockCount = (els: HTMLElement[], upTo: number) => els.slice(0, upTo).reduce((n, el) => n + el.querySelectorAll(blockSel).length + (el.matches(blockSel) ? 1 : 0), 0)
 
 export function PaperEditor(props: Props) {
   const { title, sub, initial, sources } = props
@@ -84,7 +114,7 @@ export function PaperEditor(props: Props) {
   const pagesRef = useRef(1)
   const [sheet, setSheet] = useState<SheetName>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [zoom, setZoom] = useState<'fit' | '100'>('fit')
+  const [zoom, setZoom] = useState<Zoom>('phone')
   const [saved, setSaved] = useState<'saved' | 'saving' | 'error'>('saved')
   const [words, setWords] = useState(0)
   const [page, setPage] = useState(1)
@@ -105,7 +135,11 @@ export function PaperEditor(props: Props) {
   const snapTimer = useRef<number | undefined>(undefined)
   const dirty = useRef(false)
   const pendingFile = useRef<'insert' | 'replace' | 'watermark'>('insert')
-  const { w: pw } = pageSize(format)
+  const avail = useWidth(fitRef)
+  const view = useMemo(() => viewFormat(format, zoom, avail), [format, zoom, avail])
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const { w: pw } = pageSize(view)
   const scale = useFitScale(fitRef, pw, zoom)
   const scaleRef = useRef(scale)
   scaleRef.current = scale
@@ -117,16 +151,79 @@ export function PaperEditor(props: Props) {
     const root = rootRef.current
     if (!root || composing.current) return
     const sel = saveSelection(root)
-    const count = layoutPages(root, formatRef.current)
+    const count = layoutPages(root, viewRef.current)
     if (sel) restoreSelection(root, sel)
     pagesRef.current = count
     setPages(count)
     setTick(t => t + 1)
   }, [])
+  // Switching between phone and page view, or turning the phone, lays the text out again.
+  useEffect(() => { if (avail > 0) relayout() }, [view, avail, relayout])
 
   const updateWords = useCallback(() => {
     const root = rootRef.current
     if (root) setWords(countWords(plainText(root.innerHTML)))
+  }, [])
+
+  /* ---------- co-writing hook ---------- */
+  useEffect(() => {
+    if (!props.bind) return
+    const api: EditorApi = {
+      read: () => {
+        const root = rootRef.current
+        const html = root ? cleanHtml(root) : ''
+        let caret = -1
+        const sel = window.getSelection()
+        if (root && sel && sel.anchorNode && root.contains(sel.anchorNode)) {
+          const tops = topBlocks(root)
+          const at = tops.findIndex(el => el.contains(sel.anchorNode))
+          if (at >= 0) {
+            // A paragraph split over two pages is one block in the saved text.
+            caret = at - tops.slice(0, at).filter(el => el.hasAttribute('data-cont')).length
+          }
+        }
+        return { html, images: imagesRef.current, caret }
+      },
+      write: (next, expect, move) => {
+        const root = rootRef.current
+        if (!root || composing.current) return false
+        if (cleanHtml(root) !== expect) return false
+        takeSnap()
+        const sel = window.getSelection()
+        const inside = !!sel && !!sel.anchorNode && !!sel.focusNode && root.contains(sel.anchorNode) && root.contains(sel.focusNode)
+        const saved = inside ? saveSelection(root) : null
+        clearLayout(root)
+        const oldTops = topBlocks(root)
+        const topOf = (block: number) => oldTops.findIndex((_, k) => blockCount(oldTops, k) <= block && block < blockCount(oldTops, k + 1))
+        const ends = saved ? [topOf(saved.a.block), topOf(saved.f.block)] : []
+        const oldText = ends.map(at => at >= 0 ? oldTops[at].textContent ?? '' : '')
+        root.innerHTML = sanitizeHtml(next.html)
+        setImages(next.images)
+        syncInline(root, next.images)
+        fixStructure(root)
+        const newTops = topBlocks(root)
+        if (saved && ends.length === 2 && ends[0] >= 0 && ends[1] >= 0) {
+          const a = move(ends[0])
+          const f = move(ends[1])
+          if (a >= 0 && f >= 0 && a < newTops.length && f < newTops.length) {
+            restoreSelection(root, {
+              a: { block: saved.a.block - blockCount(oldTops, ends[0]) + blockCount(newTops, a), offset: oldTops[ends[0]].matches(blockSel) ? carry(oldText[0], newTops[a].textContent ?? '', saved.a.offset) : saved.a.offset },
+              f: { block: saved.f.block - blockCount(oldTops, ends[1]) + blockCount(newTops, f), offset: oldTops[ends[1]].matches(blockSel) ? carry(oldText[1], newTops[f].textContent ?? '', saved.f.offset) : saved.f.offset },
+            })
+          }
+        }
+        relayout()
+        hist.current = { list: [], at: -1 }
+        takeSnap()
+        markDirty()
+        window.setTimeout(updateWords, 0)
+        setSelected(null)
+        return true
+      },
+    }
+    props.bind(api)
+    return () => props.bind?.(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const flushSave = useCallback(() => {
@@ -281,7 +378,7 @@ export function PaperEditor(props: Props) {
     const scroll = scrollRef.current
     if (!scroll) return
     const onScroll = () => {
-      const stride = (pageSize(formatRef.current).h + GAP) * scaleRef.current
+      const stride = (pageSize(viewRef.current).h + GAP) * scaleRef.current
       const where = scroll.scrollTop + scroll.clientHeight * 0.35
       setPage(clamp(Math.floor(where / stride) + 1, 1, pagesRef.current))
     }
@@ -837,12 +934,12 @@ export function PaperEditor(props: Props) {
       <button className="pill dark" onClick={() => { if (dirty.current) flushSave(); props.onClose() }}>Done</button>
     </header>
     <div className="paper-sub">
-      <span>{sub ? sub + ' · ' : ''}Page {page} of {pages} · {words} {words === 1 ? 'word' : 'words'}</span>
+      <span>{sub ? sub + ' · ' : ''}{zoom === 'phone' ? '' : `Page ${page} of ${pages} · `}{words} {words === 1 ? 'word' : 'words'}</span>
       <span className={'paper-saved ' + saved}>{saved === 'saved' && <Check size={14} />}{statusText}</span>
     </div>
-    <div ref={scrollRef} className={'paper-scroll' + (zoom === '100' ? ' wide' : '')} onPointerDown={event => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('paper-fit')) setSelected(null) }}>
+    <div ref={scrollRef} className={'paper-scroll' + (zoom === '100' ? ' wide' : zoom === 'phone' ? ' phone' : '')} onPointerDown={event => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('paper-fit')) setSelected(null) }}>
       <div className="paper-fit" ref={fitRef}>
-        <PaperFrame format={format} pages={pages} scale={scale} images={images} rootRef={rootRef} editable spell={spell}
+        <PaperFrame format={view} pages={pages} scale={scale} images={images} rootRef={rootRef} editable spell={spell}
           selectedId={selected} onPickImage={id => setSelected(id)} rootProps={rootProps}
           overlay={box && <div className="paper-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h, pointerEvents: box.inline ? 'none' : 'auto', touchAction: 'none', cursor: box.inline ? 'default' : 'move' }}
             onPointerDown={event => { if (!box.inline) gesture(event, 'move') }}>
@@ -1028,7 +1125,7 @@ export function PaperEditor(props: Props) {
           <Tile label="Find and replace" icon={<Search size={22} />} on={() => setSheet('find')} />
           <Tile label={spell ? 'Spell check on' : 'Spell check'} icon={<SpellCheck size={22} />} on={() => { setSpell(s => !s); setSheet(null) }} />
           <Tile label="Pictures" icon={<ImageIcon size={22} />} on={() => setSheet('pictures')} />
-          <Tile label={zoom === 'fit' ? 'Zoom 100%' : 'Fit to screen'} icon={<ZoomIn size={22} />} on={() => { setZoom(z => z === 'fit' ? '100' : 'fit'); setSheet(null) }} />
+          <Tile label={zoom === 'phone' ? 'Page view' : 'Phone view'} icon={<ZoomIn size={22} />} on={() => { setZoom(z => z === 'phone' ? 'fit' : 'phone'); setSheet(null) }} />
         </div>
       </div>
     </Sheet>}

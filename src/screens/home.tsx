@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { signOut } from 'firebase/auth'
 import { Bell, Check, ChevronDown, ChevronRight, Download, FolderPlus, Link2, Plus, Search, Upload, X } from 'lucide-react'
-import { auth, createProject, joinProject, setProjectArchived, setProjectDeleted, templateParts, watchEntries, isAssigned, type Entry, type Part, type Project } from '../data'
+import { auth, createProject, joinProject, setProjectArchived, setProjectDeleted, paperTemplates, watchEntries, isAssigned, type Entry, type Part, type Project } from '../data'
 import { Appbar, Avatar, Avatars, Bar, Busy, Circle, ConfirmSheet, Field, Head, MenuSheet, Page, Rows, Sec, Skeleton, Tabs, dueText, saveDownload, safeName, shortDate, ago, agoLong, useRun, useToast, isoToday, longDate } from '../kit'
 import { useNav } from '../nav'
 import { displayName, isLeader, progress, useData, useNotifications } from '../store'
@@ -175,7 +175,8 @@ export function CreateProject() {
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState('')
   const [due, setDue] = useState('')
-  const [parts, setParts] = useState<string[]>(templateParts.slice(0, 5))
+  const [parts, setParts] = useState<string[]>(paperTemplates[0].parts.map(item => item[0]))
+  const [tpl, setTpl] = useState(paperTemplates[0].id)
   const [sheet, setSheet] = useState(false)
   const [added, setAdded] = useState('')
   const [error, setError] = useState('')
@@ -191,6 +192,10 @@ export function CreateProject() {
     <Field label="Title"><input className="inp" value={title} maxLength={100} onChange={event => setTitle(event.target.value)} placeholder="Social Media & Study Habits" autoFocus /></Field>
     <Field label="Subject or class"><input className="inp" value={subject} maxLength={300} onChange={event => setSubject(event.target.value)} placeholder="Grade 11 · Practical Research" /></Field>
     <Field label="Due date" hint="(optional)"><input className="inp" type="date" value={due} min={isoToday()} onChange={event => setDue(event.target.value)} /></Field>
+    <Sec title="Start from" />
+    <div className="chips tpl" style={{ marginTop: 0 }} role="group" aria-label="Paper template">{paperTemplates.map(item => <button key={item.id} className={'chip' + (tpl === item.id ? ' on' : '')} aria-pressed={tpl === item.id}
+      onClick={() => { setTpl(item.id); setParts(item.parts.map(part => part[0])) }}>{item.name}</button>)}</div>
+    <p className="hint">{tpl === 'blank' ? 'Add your own parts below.' : paperTemplates.find(item => item.id === tpl)?.sub + '. Each part comes with instructions and a word goal you can change later.'}</p>
     <Sec title="Parts" n={parts.length} />
     <Rows>
       {parts.map(part => <div className="ri" key={part}><span className="ti sp" style={{ fontSize: 15 }}>{part}</span>

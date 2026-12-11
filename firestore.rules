@@ -220,6 +220,20 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']) && request.resource.data.done is bool;
           allow delete: if leader(id);
         }
+        match /live/{entry} {
+          function mine() { return workingMember(id) && assignedTo(get(partPath(id, part)).data, request.auth.uid); }
+          allow read: if mine();
+          allow create, update: if mine() && (
+            (entry == 'state' && request.resource.data.keys().hasOnly(['doc', 'rev', 'by', 'at'])
+              && request.resource.data.doc is string && request.resource.data.doc.size() <= 800000
+              && request.resource.data.rev is int && request.resource.data.by == request.auth.uid
+              && request.resource.data.at is number
+              && (resource == null ? request.resource.data.rev == 1 : request.resource.data.rev == resource.data.rev + 1))
+            || (entry == 'who-' + request.auth.uid && request.resource.data.keys().hasOnly(['name', 'at', 'block'])
+              && text(request.resource.data.name, 60) && request.resource.data.at is number
+              && request.resource.data.block is int && request.resource.data.block >= 0 && request.resource.data.block <= 5000));
+          allow delete: if mine() && entry == 'who-' + request.auth.uid;
+        }
         match /revisions/{revision} {
           allow read: if activeMember(id);
           allow create: if workingMember(id) && assignedTo(get(partPath(id, part)).data, request.auth.uid)

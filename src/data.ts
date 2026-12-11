@@ -34,6 +34,8 @@ export type PartFields = { title: string; instructions: string; assignee: string
 export type PaperFormat = {
   font: string; size: number; line: number; after: number; indent: boolean
   margin: number; page: 'Short' | 'A4' | 'Legal'; orientation: 'portrait' | 'landscape'; numbers: 'none' | 'top-right' | 'bottom-center'
+  /** Only while writing on a phone: one long page this many pixels wide. Never saved. */
+  view?: number
 }
 export const defaultPaper: PaperFormat = { font: 'Times New Roman', size: 12, line: 2, after: 0, indent: true, margin: 1, page: 'Short', orientation: 'portrait', numbers: 'top-right' }
 export type Project = { id: string; title: string; description: string; due?: string; ownerId: string; inviteCode: string; coLeader?: string; partOrder?: string[]; paper?: PaperFormat; deletedAt?: Timestamp | null; archivedAt?: Timestamp | null }
@@ -71,6 +73,37 @@ const researchTemplate = [
   ['References', 'List the sources cited in your paper using the required citation style.'],
 ] as const
 export const templateParts: string[] = researchTemplate.map(([name]) => name)
+/** Starting points for a new project: part names, with instructions and a word goal for each. */
+export type PaperTemplate = { id: string; name: string; sub: string; parts: readonly (readonly [string, string, number])[] }
+export const paperTemplates: PaperTemplate[] = [
+  { id: 'research', name: 'Research paper', sub: 'Introduction to References', parts: [
+    ['Introduction', 'Explain the topic, research question, and purpose of the study.', 400],
+    ['Review of Related Literature', 'Summarize relevant sources and identify the gap your study addresses.', 700],
+    ['Methodology', 'Describe the research design, participants, and data collection process.', 500],
+    ['Results', 'Present the findings and explain how they answer the research question.', 500],
+    ['References', 'List the sources cited in your paper using the required citation style.', 0]] },
+  { id: 'chapters', name: 'Thesis chapters 1–5', sub: 'Five chapters and references', parts: [
+    ['Chapter 1: The Problem and Its Background', 'Introduce the problem, background, objectives, scope and significance.', 1200],
+    ['Chapter 2: Review of Related Literature', 'Present related studies and literature that support your study.', 1500],
+    ['Chapter 3: Methodology', 'Explain the research design, respondents, instruments and procedures.', 1000],
+    ['Chapter 4: Results and Discussion', 'Present and interpret the data gathered.', 1500],
+    ['Chapter 5: Summary, Conclusions and Recommendations', 'Summarize the findings, state conclusions and give recommendations.', 800],
+    ['References', 'List the sources cited in your paper using the required citation style.', 0]] },
+  { id: 'lab', name: 'Lab report', sub: 'Objective to Conclusion', parts: [
+    ['Objective', 'State what the experiment wants to find out.', 100],
+    ['Materials and Procedure', 'List the materials and describe the steps you followed.', 300],
+    ['Data and Observations', 'Show your results, tables and observations.', 300],
+    ['Analysis', 'Explain what the data means and where errors may have come from.', 400],
+    ['Conclusion', 'Answer the objective using your results.', 150]] },
+  { id: 'case', name: 'Case study', sub: 'Background to Recommendations', parts: [
+    ['Background', 'Describe the subject or organization and the situation.', 300],
+    ['Problem Statement', 'State the main problem or question the case raises.', 200],
+    ['Analysis', 'Analyze the causes and the options using facts from the case.', 600],
+    ['Solutions and Recommendations', 'Propose what should be done and why.', 400],
+    ['References', 'List the sources cited in your paper using the required citation style.', 0]] },
+  { id: 'blank', name: 'Blank', sub: 'Start with no parts', parts: [] },
+]
+const partInfo = new Map<string, readonly [string, number]>(paperTemplates.flatMap(item => item.parts.map(([name, text, words]) => [name, [text, words]] as const)))
 type Fail = (error: Error) => void
 const projectRef = (id: string) => doc(db(), 'projects', id)
 const memberRef = (id: string, uid: string) => doc(projectRef(id), 'members', uid)
@@ -127,10 +160,11 @@ export async function createProject(uid: string, name: string, title: string, de
   const project = doc(collection(db(), 'projects'))
   const invite = doc(collection(db(), 'invites'))
   const batch = writeBatch(db())
-  const wanted: readonly (readonly [string, string])[] = template ? researchTemplate : extraParts.map(item => [item, researchTemplate.find(([name]) => name === item)?.[1] ?? ''] as const)
+  const wanted: readonly (readonly [string, string])[] = template ? researchTemplate : extraParts.map(item => [item, partInfo.get(item)?.[0] ?? ''] as const)
   const partOrder = wanted.map(([title, instructions]) => {
     const part = doc(collection(project, 'parts'))
-    batch.set(part, initialPart({ title, instructions, assignee: '', due: '' }))
+    const words = template ? 0 : partInfo.get(title)?.[1] ?? 0
+    batch.set(part, initialPart({ title, instructions, assignee: '', due: '', ...(words > 0 && { words }) }))
     return part.id
   })
   batch.set(project, { title, description, ...(due && { due }), ownerId: uid, inviteCode: invite.id, createdAt: serverTimestamp(), partOrder })
@@ -424,4 +458,58 @@ export function reviewPart(project: string, part: string, draft: string, status:
     if (!value || value.latest !== draft || value.status !== 'Submitted') throw new Error('The submission changed. Review the latest version first.')
     transaction.update(ref, { status, feedback })
   })
+}
+
+/* ---------- live co-writing ---------- */
+export type LiveState = { doc: string; rev: number; by: string; at: number }
+export type LiveWriter = { id: string; name: string; at: number; block: number }
+const liveDoc = (project: string, part: string, id: string) => doc(collection(partRef(project, part), 'live'), id)
+
+/** Watches the shared draft and who else is writing it right now. */
+export function watchLive(project: string, part: string, done: (state: LiveState | null, writers: LiveWriter[]) => void, fail: Fail) {
+  return onSnapshot(collection(partRef(project, part), 'live'), value => {
+    let state: LiveState | null = null
+    const writers: LiveWriter[] = []
+    for (const item of value.docs) {
+      const data = item.data()
+      if (item.id === 'state') state = { doc: String(data.doc ?? ''), rev: Number(data.rev) || 0, by: String(data.by ?? ''), at: Number(data.at) || 0 }
+      else if (item.id.startsWith('who-')) writers.push({ id: item.id.slice(4), name: String(data.name ?? ''), at: Number(data.at) || 0, block: Number(data.block) || 0 })
+    }
+    done(state, writers)
+  }, fail)
+}
+
+/**
+ * Reads the shared draft and, if `next` returns something, saves it as the next version in one step.
+ * Another writer saving at the same moment makes Firestore run this again with their version.
+ */
+export async function syncLive(
+  project: string, part: string, uid: string,
+  next: (remote: LiveState | null) => string | null,
+): Promise<LiveState | null> {
+  const ref = liveDoc(project, part, 'state')
+  return runTransaction(db(), async transaction => {
+    const snapshot = await transaction.get(ref)
+    const remote: LiveState | null = snapshot.exists()
+      ? { doc: String(snapshot.data().doc ?? ''), rev: Number(snapshot.data().rev) || 0, by: String(snapshot.data().by ?? ''), at: Number(snapshot.data().at) || 0 }
+      : null
+    const doc = next(remote)
+    if (doc === null) return remote
+    const saved: LiveState = { doc, rev: (remote?.rev ?? 0) + 1, by: uid, at: Date.now() }
+    transaction.set(ref, saved)
+    return saved
+  })
+}
+
+export async function setWriting(project: string, part: string, uid: string, name: string, block: number) {
+  await setDoc(liveDoc(project, part, 'who-' + uid), { name, at: Date.now(), block })
+}
+export async function stopWriting(project: string, part: string, uid: string) {
+  await deleteDoc(liveDoc(project, part, 'who-' + uid))
+}
+export async function getLiveState(project: string, part: string): Promise<LiveState | null> {
+  const snapshot = await getDoc(liveDoc(project, part, 'state'))
+  if (!snapshot.exists()) return null
+  const data = snapshot.data()
+  return { doc: String(data.doc ?? ''), rev: Number(data.rev) || 0, by: String(data.by ?? ''), at: Number(data.at) || 0 }
 }

@@ -1,3 +1,4 @@
+import { lookupDoi } from '../doi'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronRight, Copy, File as FileIcon, MapPin, Pin, PinOff, Plus, Send, Trash2, Users } from 'lucide-react'
 import {
@@ -60,6 +61,17 @@ export function SourceForm({ id, source: sourceId }: { id: string; source?: stri
   const [remove, setRemove] = useState(false)
   const [viewing, setViewing] = useState(false)
   const [error, setError] = useState('')
+  const [doi, setDoi] = useState('')
+  const [looking, setLooking] = useState(false)
+  const [found, setFound] = useState(false)
+  async function fill() {
+    setLooking(true); setError(''); setFound(false)
+    try {
+      const result = await lookupDoi(doi)
+      setF(current => ({ ...current, ...result }))
+      setFound(true)
+    } catch (e) { setError(e instanceof Error ? e.message : 'The DOI couldn’t be looked up.') } finally { setLooking(false) }
+  }
   useEffect(() => {
     if (source && loadedFor.current !== source.id) {
       loadedFor.current = source.id
@@ -84,6 +96,15 @@ export function SourceForm({ id, source: sourceId }: { id: string; source?: stri
   return <Page cta foot={editable ? <div className="cta"><button className="btn d" disabled={busy} onClick={() => void save()}>{busy && <Busy />}{source ? 'Save source' : 'Add source'}</button></div> : undefined}>
     <Appbar title={source ? (editable ? 'Edit source' : 'Source') : 'Add source'} />
     {error && <p className="error" role="alert">{error}</p>}
+    {!source && editable && <div className="card note-card" style={{ marginTop: 6 }}>
+      <b>Have a DOI?</b>
+      <p>Paste it and we’ll fill in the title, authors, year and journal.</p>
+      <div className="row" style={{ gap: 8, marginTop: 10 }}>
+        <input className="inp sp" style={{ margin: 0 }} value={doi} onChange={event => setDoi(event.target.value)} placeholder="10.1234/abcd or doi.org link" autoCapitalize="none" autoCorrect="off" inputMode="url" aria-label="DOI" />
+        <button type="button" className="btn d sm" disabled={!doi.trim() || looking} onClick={() => void fill()}>{looking ? <Busy /> : 'Fill in'}</button>
+      </div>
+      {found && <p className="mid" style={{ marginTop: 8 }}>Filled in from the DOI. Check it against the paper before you save.</p>}
+    </div>}
     <fieldset disabled={!editable || busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
       <Field label="Title"><input className="inp" value={f.title} maxLength={160} onChange={set('title')} placeholder="Study habits of senior high students" autoFocus={!source} /></Field>
       <Field label="Authors" hint="Last name, initials"><input className="inp" value={f.creators} maxLength={240} onChange={set('creators')} placeholder="Reyes, L., & Cruz, J." /></Field>

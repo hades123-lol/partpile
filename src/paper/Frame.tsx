@@ -1,17 +1,40 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react'
 import type { PaperFormat } from '../data'
 import { layoutPages } from './layout'
 import { GAP, LINE_FACTOR, fontStack, pageSize, pageTop, sanitizeHtml, totalHeight, type PaperImage } from './model'
 import './paper.css'
 
-export function useFitScale(ref: RefObject<HTMLElement | null>, width: number, zoom: 'fit' | '100') {
+export type Zoom = 'phone' | 'fit' | '100'
+
+/** Width of the box the paper sits in. */
+export function useWidth(ref: RefObject<HTMLElement | null>) {
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = () => setWidth(el.clientWidth)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
+
+/** The format used on screen: in phone view the paper becomes one long, screen-wide page with comfortable margins. */
+export function viewFormat(format: PaperFormat, zoom: Zoom, available: number): PaperFormat {
+  if (zoom !== 'phone' || available < 200) return format
+  return { ...format, view: Math.floor(available), margin: 0.17, numbers: 'none', line: Math.min(format.line, 1.5), after: Math.min(format.after, 6) }
+}
+
+export function useFitScale(ref: RefObject<HTMLElement | null>, width: number, zoom: Zoom) {
   const [scale, setScale] = useState(0.45)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const update = () => {
       const available = el.clientWidth
-      if (available > 0) setScale(zoom === '100' ? 1 : Math.min(1.4, Math.max(0.2, available / width)))
+      if (available > 0) setScale(zoom === '100' || zoom === 'phone' ? 1 : Math.min(1.4, Math.max(0.2, available / width)))
     }
     update()
     const observer = new ResizeObserver(update)
@@ -53,9 +76,21 @@ type FrameProps = {
 /** The stack of white sheets, picture layers and the text itself. */
 export function PaperFrame(p: FrameProps) {
   const { format, pages, scale } = p
-  const { w, h } = pageSize(format)
+  const phone = !!format.view
+  const [rootH, setRootH] = useState(400)
+  useEffect(() => {
+    const root = p.rootRef.current
+    if (!phone || !root) return
+    const update = () => setRootH(root.offsetHeight)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [phone, p.rootRef])
+  const { w, h: pageH } = pageSize(format)
+  const h = phone ? Math.max(rootH, p.editable ? 320 : 120) : pageH
   const m = format.margin * 96
-  const total = totalHeight(format, pages)
+  const total = phone ? h : totalHeight(format, pages)
   const numberStyle = (): CSSProperties => format.numbers === 'bottom-center'
     ? { bottom: m / 2 - 8, left: 0, right: 0, textAlign: 'center' }
     : { top: m / 2 - 8, right: m }
@@ -72,17 +107,17 @@ export function PaperFrame(p: FrameProps) {
   return (
     <div className="paper-holder" style={{ width: w * scale, height: total * scale }}>
       <div className="paper-wrap" style={{ width: w, height: total, transform: `scale(${scale})` }}>
-        {Array.from({ length: pages }, (_, i) => (
+        {Array.from({ length: phone ? 1 : pages }, (_, i) => (
           <div className="paper-sheet" key={i} style={{ top: i * (h + GAP), width: w, height: h }}>
             {format.numbers !== 'none' && <span className="paper-num" style={{ ...numberStyle(), fontFamily: fontStack[format.font], fontSize: format.size + 'pt' }}>{i + 1}</span>}
           </div>
         ))}
-        {layer('behind')}
-        <div ref={p.rootRef} className="paper-root" style={{ ...rootStyle(format), minHeight: total }}
+        {!phone && layer('behind')}
+        <div ref={p.rootRef} className="paper-root" style={{ ...rootStyle(format), minHeight: phone ? (p.editable ? '55vh' : 120) : total }}
           contentEditable={p.editable} suppressContentEditableWarning spellCheck={p.spell ?? false}
           role={p.editable ? 'textbox' : 'document'} aria-multiline="true" aria-label="Paper"
           data-gramm="false" {...p.rootProps} />
-        {layer('front')}
+        {!phone && layer('front')}
         {p.overlay}
       </div>
     </div>
@@ -114,8 +149,9 @@ function paragraphs(root: HTMLElement) {
   return out
 }
 
-export function PaperView({ html, images, format, zoom = 'fit', onPages, onPick, picked }: {
-  html: string; images: PaperImage[]; format: PaperFormat; zoom?: 'fit' | '100'; onPages?: (pages: number) => void
+export function PaperView({ html, images, format, zoom: startZoom = 'phone', toggle = true, onPages, onPick, picked }: {
+  toggle?: boolean
+  html: string; images: PaperImage[]; format: PaperFormat; zoom?: Zoom; onPages?: (pages: number) => void
   onPick?: (index: number) => void; picked?: number
 }) {
   const pickedRef = useRef(picked)
@@ -123,18 +159,21 @@ export function PaperView({ html, images, format, zoom = 'fit', onPages, onPick,
   const box = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [pages, setPages] = useState(1)
-  const { w } = pageSize(format)
+  const [zoom, setZoom] = useState<Zoom>(startZoom)
+  const avail = useWidth(box)
+  const shown = useMemo(() => viewFormat(format, zoom, avail), [format, zoom, avail])
+  const { w } = pageSize(shown)
   const scale = useFitScale(box, w, zoom)
   const run = useCallback(() => {
     const root = rootRef.current
     if (!root) return
     root.innerHTML = sanitizeHtml(html)
     syncInline(root, images)
-    const count = layoutPages(root, format)
+    const count = layoutPages(root, shown)
     setPages(count)
     onPages?.(count)
     if (pickedRef.current !== undefined) paragraphs(root)[pickedRef.current]?.forEach(el => el.setAttribute('data-picked', '1'))
-  }, [html, images, format, onPages])
+  }, [html, images, shown, onPages])
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
@@ -152,8 +191,8 @@ export function PaperView({ html, images, format, zoom = 'fit', onPages, onPick,
   }, [run])
   useLayoutEffect(() => {
     const root = rootRef.current
-    if (root) setPages(layoutPages(root, format))
-  }, [scale, format])
+    if (root) setPages(layoutPages(root, shown))
+  }, [scale, shown])
   return <div className="paper-view" ref={box} onClick={onPick ? event => {
     const root = rootRef.current
     const hit = (event.target as HTMLElement).closest<HTMLElement>('p,h1,h2,h3,li')
@@ -161,6 +200,7 @@ export function PaperView({ html, images, format, zoom = 'fit', onPages, onPick,
     const index = paragraphs(root).findIndex(group => group.includes(hit))
     if (index >= 0) onPick(index)
   } : undefined}>
-    <PaperFrame format={format} pages={pages} scale={scale} images={images} rootRef={rootRef} editable={false} />
+    {toggle && startZoom === 'phone' && <button type="button" className="view-toggle" onClick={event => { event.stopPropagation(); setZoom(z => z === 'phone' ? 'fit' : 'phone') }}>{zoom === 'phone' ? 'Page view' : 'Phone view'}</button>}
+    <PaperFrame format={shown} pages={pages} scale={scale} images={images} rootRef={rootRef} editable={false} />
   </div>
 }

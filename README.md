@@ -31,3 +31,12 @@ Owners can reset an invite, remove a member, archive a project, or move it to Tr
 Install Partpile from Settings in a supported browser. The installed app uses the same shared workspace and needs internet access.
 
 Owners can download a ZIP containing research parts, revision history, checklists, sources, and attached PDFs. Import creates a private copy with no members or assignments. Imported revisions are attributed to the importer. Chat, meeting notes, comments, and defense plans are excluded. Backups support 100 parts, 250 sources, 100 PDF attachments, and a 40 MiB archive.
+
+## Features added in this version
+
+- **Shared drafts.** When a part has co-authors, they write in the same draft at the same time. Changes merge by paragraph (and by word inside one paragraph); if two people change the exact same words, both versions are kept. Single-author parts don't use this. It stores `projects/{id}/parts/{id}/live/*`, so deploy the updated rules: `npx firebase-tools deploy --project YOUR_PROJECT_ID --only firestore:rules,firestore:indexes`.
+- **Phone view** in the editor (default) and in the reader. Switch to "Page view" to see the real page layout.
+- **Add source from DOI.** Uses the free Crossref lookup (needs internet).
+- **Paper templates** when creating a project: Research paper, Thesis chapters 1–5, Lab report, Case study, Blank. Each part gets instructions and a word goal.
+- **Teacher report** (project menu): a PDF showing who handled which part, drafts sent, word counts and dates.
+- Motion and transitions respect "reduce motion" in the phone settings.

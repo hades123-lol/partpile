@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Download, FileText, MessageCircle, Pencil, Plus, Send, Upload, X, Ellipsis, Image as ImageIcon, File as FileIcon } from 'lucide-react'
 import {
-  addChecklistItem, addEntry, defaultPaper, getRevision, isAssigned, loadFile, loadPdf, removeChecklistItem, reviewPart, setChecklistItem, setPaperFormat, setResolved, startPart, submitPart, uploadFiles, watchChecklist, watchEntries, watchRevisions, watchSources,
+  addChecklistItem, addEntry, defaultPaper, getLiveState, getRevision, isAssigned, loadFile, loadPdf, removeChecklistItem, reviewPart, setChecklistItem, setPaperFormat, setResolved, startPart, submitPart, uploadFiles, watchChecklist, watchEntries, watchRevisions, watchSources,
   fileCount, fileLimit, filesTotalLimit, docLimit, type ChecklistItem, type Entry, type FileInfo, type Revision,
 } from '../data'
 import { Appbar, Avatar, Bar, Busy, Circle, ConfirmSheet, Field, MenuSheet, Page, Rows, Sec, Tabs, ago, dueText, extOf, fileSize, shortDate, trackSync, useRun, useToast } from '../kit'
@@ -9,7 +9,8 @@ import { useNav, type PartTab } from '../nav'
 import { displayName, isLeader, useData, useNotifications } from '../store'
 import { Sheet, safeDraftLink } from '../ui'
 import { inText } from '../citations'
-import { countWords, parseDoc, type PaperDoc } from '../paper/model'
+import { countWords, parseDoc, plainText, type PaperDoc, type PaperImage } from '../paper/model'
+import { useLive } from '../paper/live'
 import { PaperView } from '../paper/Frame'
 import { PaperEditor, type CiteSource } from '../paper/PaperEditor'
 import { readDraft, writeDraft } from '../drafts'
@@ -130,10 +131,12 @@ export function PartPage({ id, part: partId, tab: first }: { id: string; part: s
     {mine ? <>
       <Tabs items={['Write', 'Checklist', 'Revisions'] as const} on={tab} onChange={setTab} tight />
       {tab === 'Write' && <>
-        <button className="card draft-card" onClick={() => push({ n: 'write', id, part: partId })} aria-label="Open the paper editor" style={{ maxHeight: 470 }}>
-          {hasDraft ? <div style={{ maxHeight: 440, overflow: 'hidden', pointerEvents: 'none' }}><PaperView html={shownDoc.html} images={shownDoc.images} format={shownDoc.format} /></div> :
-            <div className="draft-empty">{part.instructions ? <><b style={{ color: 'var(--ink)', fontWeight: 600 }}>Instructions</b><br />{part.instructions}<br /><br /></> : null}Tap here to start writing.</div>}
+        {part.instructions && <div className="card note-card"><b>Instructions</b><p>{part.instructions}</p></div>}
+        <button className="card draft-card" onClick={() => push({ n: 'write', id, part: partId })} aria-label="Open the paper editor">
+          {hasDraft ? <div className="draft-clip"><PaperView zoom="phone" toggle={false} html={shownDoc.html} images={shownDoc.images} format={shownDoc.format} /></div> :
+            <div className="draft-empty">Nothing written yet.<br />Your draft will show here.</div>}
         </button>
+        {part.status !== 'Approved' && <button className="btn d wide" onClick={() => push({ n: 'write', id, part: partId })}><Pencil size={18} />{hasDraft ? 'Continue writing' : 'Start writing'}</button>}
         {part.status === 'Approved' && <p className="hint">This part is approved. You can still download it from the menu.</p>}
       </>}
       {tab === 'Checklist' && <ChecklistView checklist={checklist} done={done} canCheck={canCheck} leader={leader} id={id} part={partId} onAdd={() => setAdding(true)} />}
@@ -248,28 +251,52 @@ export function WritePage({ id, part: partId }: { id: string; part: string }) {
   const project = data.project(id) ?? data.archived.find(item => item.id === id)
   const part = data.parts[id]?.find(item => item.id === partId)
   const [initial, setInitial] = useState<PaperDoc>()
+  const [seed, setSeed] = useState<{ rev: number; html: string; images: PaperImage[] } | null>(null)
   const [error, setError] = useState('')
   const [sources, setSources] = useState<CiteSource[]>([])
   const started = useRef(false)
   const uid = data.user.uid
+  // Parts with co-authors share one live draft, so two or three people can write at the same time.
+  const shared = !!part && (part.coauthors?.length ?? 0) > 0
+  const live = useLive({ project: id, part: partId, uid, name: data.name(id, uid), enabled: shared && !!initial, seed })
   useEffect(() => watchSources(id, list => setSources(list.map(source => ({ id: source.id, title: source.title, citation: inText(source) }))), () => { /* ignore */ }), [id])
   useEffect(() => {
     if (started.current || !project || !part) return
     started.current = true
     const paper = project.paper ?? defaultPaper
     const saved = readDraft(uid, id, partId)
-    if (saved) { setInitial(parseDoc(saved.doc, saved.text, paper)); return }
-    if (part.latest) getRevision(id, part).then(rev => setInitial(parseDoc(rev.doc, rev.text, paper))).catch(e => setError(e instanceof Error ? e.message : 'The draft could not be opened.'))
-    else setInitial(parseDoc(undefined, '', paper))
+    const fromRevision = () => {
+      if (part.latest) getRevision(id, part).then(rev => setInitial(parseDoc(rev.doc, rev.text, paper))).catch(e => setError(e instanceof Error ? e.message : 'The draft could not be opened.'))
+      else setInitial(parseDoc(undefined, '', paper))
+    }
     if (part.status === 'To do' && isAssigned(part, uid)) void trackSync(startPart(id, partId)).catch(() => { /* not critical */ })
-  }, [project, part, id, partId, uid])
+    if (!shared) {
+      if (saved) setInitial(parseDoc(saved.doc, saved.text, paper))
+      else fromRevision()
+      return
+    }
+    getLiveState(id, partId).then(state => {
+      const shown = state ? parseDoc(state.doc, '', paper) : null
+      // The shared draft wins, unless this phone has newer writing that never reached it.
+      if (state && shown && !(saved && saved.at > state.at && saved.text.trim() !== plainText(shown.html).trim())) {
+        setSeed({ rev: state.rev, html: shown.html, images: shown.images })
+        setInitial({ ...shown, format: paper })
+      } else if (saved) setInitial(parseDoc(saved.doc, saved.text, paper))
+      else fromRevision()
+    }).catch(() => { if (saved) setInitial(parseDoc(saved.doc, saved.text, paper)); else fromRevision() })
+  }, [project, part, id, partId, uid, shared])
+  useEffect(() => { if (live.notice) { say(live.notice); live.clearNotice() } }, [live, say])
   if (!project || !part) return <Page><Appbar /><div className="empty-note">{data.parts[id] ? 'This part isn’t available.' : 'Opening…'}</div></Page>
   if (project.archivedAt || !isAssigned(part, uid) || part.status === 'Approved') return <Page><Appbar title={part.title} /><div className="empty-note">{part.status === 'Approved' ? 'This part is approved, so it can’t be edited.' : 'Only the people assigned to this part can edit it.'}</div></Page>
   if (error) return <Page><Appbar title={part.title} /><p className="error" role="alert">{error}</p></Page>
   if (!initial) return <Page><Appbar title={part.title} /><div className="empty-note" role="status">Opening your draft…</div></Page>
-  return <PaperEditor title={part.title} sub={'Draft ' + (part.version + 1)} initial={initial} format={initial.format} sources={sources}
-    onClose={pop}
-    onDraft={(doc, text) => { writeDraft(uid, id, partId, { doc, text, at: Date.now() }) }}
+  const here = live.writers.map(w => w.name.split(' ')[0] + ' ¶' + (w.block + 1))
+  const sub = 'Draft ' + (part.version + 1)
+    + (here.length ? ' · ' + here.join(', ') : shared ? ' · Shared' : '')
+    + (shared && live.status === 'offline' ? ' · Offline' : '')
+  return <PaperEditor title={part.title} sub={sub} initial={initial} format={initial.format} sources={sources}
+    onClose={pop} bind={live.bind}
+    onDraft={(doc, text) => { writeDraft(uid, id, partId, { doc, text, at: Date.now() }); if (shared) live.changed(doc) }}
     onFormat={format => { void trackSync(setPaperFormat(id, format)).catch(() => say('The paper format couldn’t be saved for the group.', undefined, true)) }} />
 }
 

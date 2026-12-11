@@ -141,6 +141,9 @@ input[type=range] { width: 100%; accent-color: var(--ink) }
 .paper-saved.error { color: var(--danger) }
 .paper-scroll { overflow-anchor: none; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 16px 170px; -webkit-overflow-scrolling: touch }
 .paper-scroll.wide { overflow-x: auto }
+.paper-scroll.phone { padding: 0 8px 170px }
+.paper-scroll.phone .paper-sheet { border-radius: 14px }
+.paper-scroll.phone .paper-root img { max-width: 100%; height: auto !important }
 .paper-fit { width: 100%; min-height: 10px }
 .paper-toast { position: absolute; left: 20px; right: 20px; bottom: 150px; z-index: 5; padding: 12px 16px; border-radius: 18px; background: var(--ink); color: var(--on-ink); font-size: 14px; text-align: center }
 .dock { position: absolute; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 6; border-radius: 30px; background: var(--nav); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: inset 0 1px 0 var(--shine), 0 12px 34px -10px color-mix(in srgb, var(--shadow) 40%, transparent), 0 0 0 1px var(--glass-line); padding: 8px 10px; overflow: hidden }
@@ -154,3 +157,7 @@ input[type=range] { width: 100%; accent-color: var(--ink) }
 .dock-pic { display: flex; justify-content: space-between }
 .dock-pic button { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 6px 8px; min-width: 54px; border-radius: 14px }
 .dock-pic button.danger { color: var(--danger) }
+
+.paper-view { position: relative }
+.view-toggle { display: block; margin: 0 0 8px auto; padding: 6px 12px; border-radius: 99px; font: 600 12px/1 inherit; color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent) }
+.view-toggle:active { transform: scale(.96) }
