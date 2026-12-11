@@ -1,4 +1,4 @@
-import { defaultPaper, type PaperFormat } from '../data'
+import { defaultPaper, type HeaderFooter, type PaperFormat } from '../data'
 
 export const fonts = ['Times New Roman', 'Arial', 'Georgia', 'Calibri', 'Cambria'] as const
 export const fontStack: Record<string, string> = {
@@ -32,6 +32,8 @@ export function normalizeFormat(input: Partial<PaperFormat> | undefined): PaperF
     after: clamp(Number(f.after) || 0, 0, 24),
     indent: Boolean(f.indent),
     margin: clamp(Number(f.margin) || 1, 0.5, 2),
+    ...(f.sides && { sides: { t: side(f.sides.t), b: side(f.sides.b), l: side(f.sides.l), r: side(f.sides.r) } }),
+    ...(hf(f.header) && { header: hf(f.header) }), ...(hf(f.footer) && { footer: hf(f.footer) }),
     page: f.page in dims ? f.page : 'Short',
     orientation: f.orientation === 'landscape' ? 'landscape' : 'portrait',
     numbers: f.numbers === 'none' || f.numbers === 'bottom-center' ? f.numbers : 'top-right',
@@ -39,11 +41,33 @@ export function normalizeFormat(input: Partial<PaperFormat> | undefined): PaperF
 }
 
 export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const hf = (value: unknown): HeaderFooter | undefined => {
+  const v = value as Partial<HeaderFooter> | undefined
+  const text = String(v?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  if (!v || !text) return undefined
+  const dist = Number(v.dist)
+  return { text, align: v.align === 'left' || v.align === 'right' ? v.align : 'center', ...(dist > 0 && { dist: Math.round(clamp(dist, 0.2, 1.5) * 100) / 100 }) }
+}
+/** Fills in `{page}` and `{pages}`. */
+export const fillTokens = (text: string, page: number, pages: number) => text.replace(/\{page\}/gi, String(page)).replace(/\{pages\}/gi, String(pages))
+/** True when the text would sit on top of the page number. */
+export const hfCollides = (f: PaperFormat, where: 'header' | 'footer') => Boolean(f[where]) && (where === 'header' ? f.numbers === 'top-right' && f.header?.align === 'right' : f.numbers === 'bottom-center' && f.footer?.align === 'center')
+const side = (value: unknown) => Math.round(clamp(Number(value) || 0, 0.25, 3) * 100) / 100
+/** The four margins in pixels (96 per inch). */
+export function sides(f: PaperFormat) {
+  const s = f.sides
+  return { t: (s?.t ?? f.margin) * 96, b: (s?.b ?? f.margin) * 96, l: (s?.l ?? f.margin) * 96, r: (s?.r ?? f.margin) * 96 }
+}
 
 export function pageSize(f: PaperFormat) {
   if (f.view) return { w: f.view, h: 100000 }
   const [w, h] = dims[f.page]
   return f.orientation === 'landscape' ? { w: h, h: w } : { w, h }
+}
+/** Height over width of the real paper, so phone view can show a break as a whole sheet. */
+export function paperRatio(f: PaperFormat) {
+  const [w, h] = dims[f.page]
+  return f.orientation === 'landscape' ? w / h : h / w
 }
 export const pageTop = (f: PaperFormat, page: number) => page * (pageSize(f).h + GAP)
 export const totalHeight = (f: PaperFormat, pages: number) => pages * pageSize(f).h + (pages - 1) * GAP
@@ -77,6 +101,7 @@ function copyStyle(from: HTMLElement, to: HTMLElement, block: boolean) {
   if (block) {
     if (['left', 'center', 'right', 'justify'].includes(s.textAlign)) to.style.textAlign = s.textAlign
     const margin = /^([0-9.]+)px$/.exec(s.marginLeft)
+    if (to.tagName === 'P' && s.textIndent === '-48px') to.style.textIndent = '-48px'
     if (margin && Number(margin[1]) > 0) to.style.marginLeft = clamp(Math.round(Number(margin[1]) / 48) * 48, 0, 240) + 'px'
   }
 }

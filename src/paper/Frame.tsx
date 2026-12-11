@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react'
 import type { PaperFormat } from '../data'
 import { layoutPages } from './layout'
-import { GAP, LINE_FACTOR, fontStack, pageSize, pageTop, sanitizeHtml, totalHeight, type PaperImage } from './model'
+import { GAP, LINE_FACTOR, fillTokens, fontStack, hfCollides, pageSize, pageTop, sanitizeHtml, sides, totalHeight, type PaperImage } from './model'
 import './paper.css'
 
 export type Zoom = 'phone' | 'fit' | '100'
@@ -24,7 +24,7 @@ export function useWidth(ref: RefObject<HTMLElement | null>) {
 /** The format used on screen: in phone view the paper becomes one long, screen-wide page with comfortable margins. */
 export function viewFormat(format: PaperFormat, zoom: Zoom, available: number): PaperFormat {
   if (zoom !== 'phone' || available < 200) return format
-  return { ...format, view: Math.floor(available), margin: 0.17, numbers: 'none', line: Math.min(format.line, 1.5), after: Math.min(format.after, 6) }
+  return { ...format, view: Math.floor(available), margin: 0.17, sides: undefined, header: undefined, footer: undefined, numbers: 'none', line: Math.min(format.line, 1.5), after: Math.min(format.after, 6) }
 }
 
 export function useFitScale(ref: RefObject<HTMLElement | null>, width: number, zoom: Zoom) {
@@ -45,11 +45,12 @@ export function useFitScale(ref: RefObject<HTMLElement | null>, width: number, z
 }
 
 export function rootStyle(format: PaperFormat): CSSProperties {
-  const m = format.margin * 96
+  const m = sides(format)
   const { w } = pageSize(format)
   return {
-    width: w, padding: m,
+    width: w, padding: `${m.t}px ${m.r}px ${m.b}px ${m.l}px`,
     fontFamily: fontStack[format.font], fontSize: format.size + 'pt', lineHeight: format.line * LINE_FACTOR,
+    ['--ml' as string]: m.l + 'px', ['--mr' as string]: m.r + 'px',
     ['--after' as string]: format.after * (96 / 72) + 'px',
     ['--indent' as string]: format.indent ? '48px' : '0px',
   }
@@ -89,11 +90,11 @@ export function PaperFrame(p: FrameProps) {
   }, [phone, p.rootRef])
   const { w, h: pageH } = pageSize(format)
   const h = phone ? Math.max(rootH, p.editable ? 320 : 120) : pageH
-  const m = format.margin * 96
+  const m = sides(format)
   const total = phone ? h : totalHeight(format, pages)
   const numberStyle = (): CSSProperties => format.numbers === 'bottom-center'
-    ? { bottom: m / 2 - 8, left: 0, right: 0, textAlign: 'center' }
-    : { top: m / 2 - 8, right: m }
+    ? { bottom: (format.footer?.dist != null ? format.footer.dist * 96 : m.b / 2 - 8), left: 0, right: 0, textAlign: 'center' }
+    : { top: (format.header?.dist != null ? format.header.dist * 96 : m.t / 2 - 8), right: m.r }
   const layer = (name: 'behind' | 'front') => (
     <div className={'paper-layer ' + name} style={{ width: w, height: total }}>
       {p.images.filter(image => image.layer === name).map(image => (
@@ -109,11 +110,20 @@ export function PaperFrame(p: FrameProps) {
       <div className="paper-wrap" style={{ width: w, height: total, transform: `scale(${scale})` }}>
         {Array.from({ length: phone ? 1 : pages }, (_, i) => (
           <div className="paper-sheet" key={i} style={{ top: i * (h + GAP), width: w, height: h }}>
+            {(['header', 'footer'] as const).map(where => {
+              const item = format[where]
+              if (!item) return null
+              const lift = hfCollides(format, where) ? format.size * 1.333 * 1.6 : 0
+              const edge = item.dist != null ? item.dist * 96 : (where === 'header' ? m.t : m.b) / 2 - 8
+              const place: CSSProperties = where === 'header' ? { top: edge + lift } : { bottom: edge + lift }
+              const across: CSSProperties = item.align === 'left' ? { left: m.l, textAlign: 'left' } : item.align === 'right' ? { right: m.r, textAlign: 'right' } : { left: m.l, right: m.r, textAlign: 'center' }
+              return <span key={where} className="paper-num paper-hf" style={{ ...place, ...across, fontFamily: fontStack[format.font], fontSize: format.size + 'pt' }}>{fillTokens(item.text, i + 1, pages)}</span>
+            })}
             {format.numbers !== 'none' && <span className="paper-num" style={{ ...numberStyle(), fontFamily: fontStack[format.font], fontSize: format.size + 'pt' }}>{i + 1}</span>}
           </div>
         ))}
         {!phone && layer('behind')}
-        <div ref={p.rootRef} className="paper-root" style={{ ...rootStyle(format), minHeight: phone ? (p.editable ? '55vh' : 120) : total }}
+        <div ref={p.rootRef} className={'paper-root' + (phone ? ' phone' : '')} style={{ ...rootStyle(format), minHeight: phone ? (p.editable ? '55vh' : 120) : total }}
           contentEditable={p.editable} suppressContentEditableWarning spellCheck={p.spell ?? false}
           role={p.editable ? 'textbox' : 'document'} aria-multiline="true" aria-label="Paper"
           data-gramm="false" {...p.rootProps} />

@@ -11,6 +11,7 @@ import { Sheet, safeDraftLink } from '../ui'
 import { inText } from '../citations'
 import { countWords, parseDoc, plainText, type PaperDoc, type PaperImage } from '../paper/model'
 import { useLive } from '../paper/live'
+import { PREF, readLocal } from '../Settings'
 import { PaperView } from '../paper/Frame'
 import { PaperEditor, type CiteSource } from '../paper/PaperEditor'
 import { readDraft, writeDraft } from '../drafts'
@@ -259,6 +260,17 @@ export function WritePage({ id, part: partId }: { id: string; part: string }) {
   // Parts with co-authors share one live draft, so two or three people can write at the same time.
   const shared = !!part && (part.coauthors?.length ?? 0) > 0
   const live = useLive({ project: id, part: partId, uid, name: data.name(id, uid), enabled: shared && !!initial, seed })
+  // Optional: keep the screen awake while the editor is open.
+  useEffect(() => {
+    if (!readLocal<boolean>(PREF.awake, false) || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | undefined
+    let gone = false
+    const ask = () => { void navigator.wakeLock.request('screen').then(item => { if (gone) void item.release(); else lock = item }).catch(() => { /* not allowed right now */ }) }
+    const again = () => { if (document.visibilityState === 'visible') ask() }
+    ask()
+    document.addEventListener('visibilitychange', again)
+    return () => { gone = true; document.removeEventListener('visibilitychange', again); void lock?.release() }
+  }, [])
   useEffect(() => watchSources(id, list => setSources(list.map(source => ({ id: source.id, title: source.title, citation: inText(source) }))), () => { /* ignore */ }), [id])
   useEffect(() => {
     if (started.current || !project || !part) return

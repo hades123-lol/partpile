@@ -5,7 +5,7 @@ import { auth, createProject, joinProject, setProjectArchived, setProjectDeleted
 import { Appbar, Avatar, Avatars, Bar, Busy, Circle, ConfirmSheet, Field, Head, MenuSheet, Page, Rows, Sec, Skeleton, Tabs, dueText, saveDownload, safeName, shortDate, ago, agoLong, useRun, useToast, isoToday, longDate } from '../kit'
 import { useNav } from '../nav'
 import { displayName, isLeader, progress, useData, useNotifications } from '../store'
-import { isDark, readLocal, useTheme, writeLocal, type Theme } from '../Settings'
+import { PREF, accents, isDark, readLocal, usePref, useTheme, writeLocal, type Accent, type Theme } from '../Settings'
 import { useInstall } from '../install'
 import { inviteCode, Sheet } from '../ui'
 
@@ -247,6 +247,16 @@ export function SettingsTab() {
   const install = useInstall()
   const [help, setHelp] = useState(false)
   const [out, setOut] = useState(false)
+  const [palette, setPalette] = useState(false)
+  const [news, setNews] = useState(false)
+  const [wipe, setWipe] = useState(false)
+  const [accent, setAccent] = usePref<Accent>(PREF.accent, 'orange')
+  const [calm, setCalm] = usePref<boolean>(PREF.motion, false)
+  const [view, setView] = usePref<'phone' | 'page'>(PREF.view, 'phone')
+  const [spell, setSpell] = usePref<boolean>(PREF.spell, false)
+  const [awake, setAwake] = usePref<boolean>(PREF.awake, false)
+  const draftKeys = () => Object.keys(localStorage).filter(key => key.startsWith('partpile-draft:' + user.uid + ':'))
+  const [drafts, setDrafts] = useState(() => draftKeys().length)
   const dark = isDark(theme)
   const last = readLocal<number>('partpile-last-backup', 0)
   const name = displayName(user)
@@ -263,6 +273,19 @@ export function SettingsTab() {
         <div className="sp"><div className="ti">Dark mode</div><div className="su">{theme === 'system' ? 'Match my phone · ' : ''}{dark ? 'On' : 'Off'}</div></div>
         <button className={'switch' + (dark ? ' on' : '')} role="switch" aria-checked={dark} aria-label="Dark mode" onClick={event => { event.stopPropagation(); setTheme(dark ? 'light' : 'dark') }}><i /></button>
       </div>
+      <button className="ri" onClick={() => setPalette(true)}><div className="sp"><div className="ti">Accent color</div><div className="su"><span className="dot" style={{ background: accents[accent][1] }} />{accents[accent][0]}</div></div><ChevronRight size={18} className="mid" /></button>
+      <div className="ri"><div className="sp"><div className="ti">Reduce motion</div><div className="su">Turn off slides and fades</div></div>
+        <button className={'switch' + (calm ? ' on' : '')} role="switch" aria-checked={calm} aria-label="Reduce motion" onClick={() => setCalm(!calm)}><i /></button></div>
+    </Rows>
+    <Sec title="Writing" />
+    <Rows>
+      <div className="ri"><div className="sp"><div className="ti">Open the editor in</div><div className="su">{view === 'page' ? 'Page view, like a real sheet' : 'Phone view, easy to read'}</div></div>
+        <div className="seg" style={{ margin: 0 }} role="group" aria-label="Editor view">{([['phone', 'Phone'], ['page', 'Page']] as const).map(([v, label]) =>
+          <button key={v} className={view === v ? 'on' : ''} aria-pressed={view === v} onClick={() => setView(v)}>{label}</button>)}</div></div>
+      <div className="ri"><div className="sp"><div className="ti">Spell check</div><div className="su">Underline misspelled words while you write</div></div>
+        <button className={'switch' + (spell ? ' on' : '')} role="switch" aria-checked={spell} aria-label="Spell check" onClick={() => setSpell(!spell)}><i /></button></div>
+      {'wakeLock' in navigator && <div className="ri"><div className="sp"><div className="ti">Keep screen on</div><div className="su">Stops the screen from sleeping while you write</div></div>
+        <button className={'switch' + (awake ? ' on' : '')} role="switch" aria-checked={awake} aria-label="Keep screen on while writing" onClick={() => setAwake(!awake)}><i /></button></div>}
       <button className="ri" onClick={() => push({ n: 'notifications' })}><div className="sp"><div className="ti">Notifications</div><div className="su">Deadlines and comments</div></div><ChevronRight size={18} className="mid" /></button>
     </Rows>
     <Sec title="Data" />
@@ -272,11 +295,29 @@ export function SettingsTab() {
         <span className="link">Back up now</span></button>
       <button className="ri" onClick={() => { if (install.installed) return; if (install.canInstall) void install.install().catch(() => setHelp(true)); else setHelp(true) }}>
         <div className="sp"><div className="ti">Install Partpile</div><div className="su">{install.installed ? 'Installed on this phone' : 'Open it like an app'}</div></div>{!install.installed && <ChevronRight size={18} className="mid" />}</button>
+      <button className="ri" disabled={!drafts} onClick={() => setWipe(true)}><div className="sp"><div className="ti">Drafts on this phone</div><div className="su">{drafts ? drafts + (drafts === 1 ? ' draft' : ' drafts') + ' saved here' : 'Nothing saved here'}</div></div>{drafts > 0 && <span className="link">Clear</span>}</button>
+    </Rows>
+    <Sec title="About" />
+    <Rows>
+      <button className="ri" onClick={() => setNews(true)}><div className="sp"><div className="ti">What’s new</div><div className="su">Latest changes in Partpile</div></div><ChevronRight size={18} className="mid" /></button>
       <button className="ri" onClick={() => push({ n: 'help', kind: 'guide' })}><div className="sp"><div className="ti">Help and privacy</div></div><ChevronRight size={18} className="mid" /></button>
     </Rows>
     <div className="mid" style={{ textAlign: 'center', marginTop: 18, fontSize: 12 }}>Developed by Joshua Labrador</div>
     {help && <Sheet title="Install Partpile" onClose={() => setHelp(false)}><div className="sheet-card pad"><p style={{ lineHeight: 1.5, fontSize: 15, paddingTop: 14 }}>On iPhone, open Partpile in Safari, tap Share, then Add to Home Screen. On Android or desktop, open the browser menu and choose Install app.</p></div>
       <button className="btn wide" style={{ background: 'var(--surf)' }} onClick={() => setHelp(false)}>Done</button></Sheet>}
+    {palette && <Sheet title="Accent color" onClose={() => setPalette(false)}><div className="sheet-card"><div className="swatches" role="group" aria-label="Accent color">{(Object.keys(accents) as Accent[]).map(key =>
+      <button key={key} className={'swatch' + (accent === key ? ' on' : '')} aria-pressed={accent === key} onClick={() => { setAccent(key); setPalette(false) }}><i style={{ background: accents[key][1] }}>{accent === key && <Check size={22} />}</i>{accents[key][0]}</button>)}</div></div>
+      <button className="btn wide" style={{ background: 'var(--surf)' }} onClick={() => setPalette(false)}>Done</button></Sheet>}
+    {news && <Sheet title="What’s new" onClose={() => setNews(false)}><div className="sheet-card">{[
+      ['Write together', 'Co-authors can type in the same part at the same time.'],
+      ['Page break', 'A page break ends a whole paper and starts a new one.'],
+      ['More writing tools', 'Text size, hanging indent, copy format, word count, read aloud and more.'],
+      ['Margins and headers', 'Set each margin on its own, and add a header and footer to every page.'],
+      ['Chat reactions', 'Tap a message to react with love, like, haha, wow, sad or angry.'],
+      ['Templates and reports', 'Start from a paper template and make a teacher report PDF.'],
+    ].map(([title, text]) => <div className="sheet-row top" key={title} style={{ display: 'block' }}><b>{title}</b><div className="mid" style={{ fontSize: 14, marginTop: 2 }}>{text}</div></div>)}</div>
+      <button className="btn d wide" onClick={() => setNews(false)}>Done</button></Sheet>}
+    {wipe && <ConfirmSheet title="Clear drafts on this phone?" text="Drafts that you haven’t submitted will be gone. Submitted work is not affected." action="Clear drafts" danger onClose={() => setWipe(false)} onConfirm={() => { draftKeys().forEach(key => localStorage.removeItem(key)); setDrafts(0) }} />}
     {out && <ConfirmSheet title="Sign out?" text="Drafts you haven’t submitted stay on this phone." action="Sign out" danger onClose={() => setOut(false)} onConfirm={async () => { if (auth) await signOut(auth) }} />}
   </Page>
 }

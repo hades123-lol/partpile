@@ -1,12 +1,12 @@
 import { PDFDocument, PDFFont, PDFPage, StandardFonts, rgb } from 'pdf-lib'
 import {
   AlignmentType, Document, Footer, Header, HeadingLevel, ImageRun, LevelFormat, Packer, PageNumber, PageOrientation, Paragraph, ShadingType, TableOfContents,
-  TextRun, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, type ParagraphChild,
+  TextRun, TabStopType, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, type ParagraphChild,
 } from 'docx'
 import type { PaperFormat } from '../data'
 import { layoutPages } from './layout'
 import { bakeImage } from './images'
-import { GAP, LINE_FACTOR, pageSize, sanitizeHtml, type PaperDoc, type PaperImage } from './model'
+import { GAP, LINE_FACTOR, fillTokens, hfCollides, pageSize, sanitizeHtml, sides, type PaperDoc, type PaperImage } from './model'
 
 export type ExportPart = { name: string; doc: PaperDoc; extra?: string[] }
 export type ExportOptions = {
@@ -59,8 +59,9 @@ export function parseBlocks(html: string): Block[] {
   const one = (el: HTMLElement, extra: Partial<Block>) => {
     const runs: Run[] = []
     runsOf(el, {} as Run, runs)
-    const left = parseInt(el.style.marginLeft || '0', 10) || 0
-    blocks.push({ tag: el.tagName.toLowerCase() as Block['tag'], runs, align: el.style.textAlign || undefined, left, ...extra })
+    const ml = parseInt(el.style.marginLeft || '0', 10) || 0
+    const hang = el.tagName === 'P' && el.style.textIndent === '-48px'
+    blocks.push({ tag: el.tagName.toLowerCase() as Block['tag'], runs, align: el.style.textAlign || undefined, left: hang ? Math.max(0, ml - 48) : ml, ...(hang && { hang }), ...extra })
   }
   for (const child of Array.from(root.children) as HTMLElement[]) {
     if (child.classList.contains('pb')) { blocks.push({ tag: 'pb', runs: [], left: 0 }); continue }
@@ -80,8 +81,8 @@ export function measurePages(html: string, format: PaperFormat) {
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-20000px;top:0;visibility:hidden;pointer-events:none'
   const { w } = pageSize(format)
-  const m = format.margin * 96
-  host.innerHTML = `<div class="paper-root" style="width:${w}px;padding:${m}px;box-sizing:border-box;font-family:'${format.font}',serif;font-size:${format.size}pt;line-height:${format.line * LINE_FACTOR};--after:${format.after * (96 / 72)}px;--indent:${format.indent ? 48 : 0}px;position:relative"></div>`
+  const mg = sides(format)
+  host.innerHTML = `<div class="paper-root" style="width:${w}px;padding:${mg.t}px ${mg.r}px ${mg.b}px ${mg.l}px;box-sizing:border-box;font-family:'${format.font}',serif;font-size:${format.size}pt;line-height:${format.line * LINE_FACTOR};--after:${format.after * (96 / 72)}px;--indent:${format.indent ? 48 : 0}px;position:relative"></div>`
   document.body.append(host)
   const root = host.firstElementChild as HTMLElement
   root.innerHTML = sanitizeHtml(html)
@@ -154,13 +155,14 @@ export async function buildPdf(parts: ExportPart[], options: ExportOptions): Pro
   const { w, h } = pageSize(format)
   const PW = w * 0.75
   const PH = h * 0.75
-  const M = format.margin * 72
+  const mg = sides(format)
+  const MT = mg.t * 0.75, MB = mg.b * 0.75, ML = mg.l * 0.75, MR = mg.r * 0.75
   const base = format.size
   const lineMul = format.line * LINE_FACTOR
   const pages: PDFPage[] = []
   let page!: PDFPage
   let y = 0
-  const newPage = () => { page = pdf.addPage([PW, PH]); pages.push(page); y = PH - M; return page }
+  const newPage = () => { page = pdf.addPage([PW, PH]); pages.push(page); y = PH - MT; return page }
 
   const images = new Map<string, { img: Awaited<ReturnType<PDFDocument['embedPng']>>; w: number; h: number }>()
   const embed = async (image: PaperImage) => {
@@ -193,7 +195,7 @@ export async function buildPdf(parts: ExportPart[], options: ExportOptions): Pro
     const left = block.left * 0.75 + (block.tag === 'li' ? 36 : 0) + (block.hang ? 36 : 0)
     const align = block.align ?? (block.tag === 'h1' || block.center ? 'center' : 'left')
     const first = block.tag === 'p' && format.indent && !block.hang ? 36 : block.hang ? -36 : 0
-    const width = PW - 2 * M - left
+    const width = PW - ML - MR - left
     // tokens
     const tokens: (Token | 'br')[] = []
     for (const run of block.runs) {
@@ -237,12 +239,12 @@ export async function buildPdf(parts: ExportPart[], options: ExportOptions): Pro
       while (line.length && line[line.length - 1].space) line.pop()
       const imgH = Math.max(0, ...line.map(t => t.ih ?? 0))
       const lh = Math.max(lh0, imgH + 2)
-      if (y - lh < M) { await drawFloating(doc, relPageOf(), startPageOf(), 'front'); newPage(); await drawFloating(doc, relPageOf(), startPageOf(), 'behind') }
+      if (y - lh < MB) { await drawFloating(doc, relPageOf(), startPageOf(), 'front'); newPage(); await drawFloating(doc, relPageOf(), startPageOf(), 'behind') }
       const size = heading ? headSize : base
       const baseline = y - (lh - size * 1.11) / 2 - size * 0.89
       const total = line.reduce((s, t) => s + t.width, 0)
       const avail = width - (li === 0 ? first : 0)
-      let x = M + left + (li === 0 ? first : 0)
+      let x = ML + left + (li === 0 ? first : 0)
       let gap = 0
       if (align === 'center') x += (avail - total) / 2
       else if (align === 'right') x += avail - total
@@ -328,16 +330,30 @@ export async function buildPdf(parts: ExportPart[], options: ExportOptions): Pro
     for (const text of options.references) await drawBlock({ tag: 'p', runs: [{ t: text }], left: 0, hang: true }, fake)
   }
 
-  // page numbers
-  if (format.numbers !== 'none') {
+  // page numbers, header and footer
+  {
     const startAt = options.cover?.length ? 1 : 0
     pages.forEach((p, i) => {
       if (i < startAt) return
-      const label = String(i + 1 - startAt)
       const size = base
-      const width = fonts.r.widthOfTextAtSize(label, size)
-      if (format.numbers === 'bottom-center') p.drawText(label, { x: (PW - width) / 2, y: M / 2 - size / 2, size, font: fonts.r })
-      else p.drawText(label, { x: PW - M - width, y: PH - M / 2 - size / 2, size, font: fonts.r })
+      const no = i + 1 - startAt, total = pages.length - startAt
+      const topY = (dist?: number) => dist != null ? PH - dist * 72 - size : PH - MT / 2 - size / 2
+      const botY = (dist?: number) => dist != null ? dist * 72 : MB / 2 - size / 2
+      if (format.numbers !== 'none') {
+        const label = String(no)
+        const width = fonts.r.widthOfTextAtSize(label, size)
+        if (format.numbers === 'bottom-center') p.drawText(label, { x: (PW - width) / 2, y: botY(format.footer?.dist), size, font: fonts.r })
+        else p.drawText(label, { x: PW - MR - width, y: topY(format.header?.dist), size, font: fonts.r })
+      }
+      for (const where of ['header', 'footer'] as const) {
+        const item = format[where]
+        if (!item) continue
+        const label = Array.from(fillTokens(item.text, no, total)).map(ch => { try { fonts.r.encodeText(ch); return ch } catch { return '?' } }).join('')
+        const width = fonts.r.widthOfTextAtSize(label, size)
+        const x = item.align === 'left' ? ML : item.align === 'right' ? PW - MR - width : (PW - width) / 2
+        const lift = hfCollides(format, where) ? size * 1.6 : 0
+        p.drawText(label, { x, y: where === 'header' ? topY(item.dist) - lift : botY(item.dist) + lift, size, font: fonts.r })
+      }
     })
   }
   const bytes = await pdf.save()
@@ -459,7 +475,7 @@ export async function buildDocx(parts: ExportPart[], options: ExportOptions): Pr
         children: kids, alignment: align, pageBreakBefore: pendingBreak,
         heading: block.tag === 'h1' ? HeadingLevel.HEADING_2 : block.tag === 'h2' ? HeadingLevel.HEADING_3 : block.tag === 'h3' ? HeadingLevel.HEADING_4 : undefined,
         spacing: { line: Math.round(240 * format.line), after: Math.round(format.after * 20) },
-        indent: { left: twip(block.left) + (numbering ? 0 : 0), firstLine: block.tag === 'p' && format.indent ? 720 : undefined },
+        indent: block.hang ? { left: twip(block.left) + 720, hanging: 720 } : { left: twip(block.left), firstLine: block.tag === 'p' && format.indent ? 720 : undefined },
         numbering,
       }))
       pendingBreak = false
@@ -475,8 +491,35 @@ export async function buildDocx(parts: ExportPart[], options: ExportOptions): Pr
     }))
   }
 
-  const pageNumber = new Paragraph({ alignment: format.numbers === 'bottom-center' ? AlignmentType.CENTER : AlignmentType.RIGHT, children: [new TextRun({ children: [PageNumber.CURRENT], font, size })] })
-  const margin = Math.round(format.margin * 1440)
+  const mg = sides(format)
+  const tw = (px: number) => Math.round(px / 96 * 1440)
+  const cw = twip(landscape ? h : w) - tw(mg.l) - tw(mg.r)
+  const pageRun = (kind: 'page' | 'pages') => new TextRun({ children: [kind === 'page' ? PageNumber.CURRENT : PageNumber.TOTAL_PAGES], font, size })
+  const textRuns = (text: string): TextRun[] => text.split(/(\{pages?\})/i).filter(Boolean).map(part => /^\{page\}$/i.test(part) ? pageRun('page') : /^\{pages\}$/i.test(part) ? pageRun('pages') : new TextRun({ text: part, font, size }))
+  const tab = () => new TextRun({ children: ['\t'], font, size })
+  const aligns = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT }
+  const numberRun = () => pageRun('page')
+  /** One header or footer: the text, the page number, or both on the same line (or stacked when they would overlap). */
+  const band = (where: 'header' | 'footer'): Paragraph[] => {
+    const item = format[where]
+    const hasNumber = where === 'header' ? format.numbers === 'top-right' : format.numbers === 'bottom-center'
+    if (!item && !hasNumber) return []
+    if (!item) return [new Paragraph({ alignment: where === 'header' ? AlignmentType.RIGHT : AlignmentType.CENTER, children: [numberRun()] })]
+    if (!hasNumber) return [new Paragraph({ alignment: aligns[item.align], children: textRuns(item.text) })]
+    if (hfCollides(format, where)) {
+      const text = new Paragraph({ alignment: aligns[item.align], children: textRuns(item.text) })
+      const num = new Paragraph({ alignment: aligns[item.align], children: [numberRun()] })
+      return where === 'header' ? [num, text] : [text, num]
+    }
+    if (where === 'header') {
+      return [item.align === 'left'
+        ? new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: cw }], children: [...textRuns(item.text), tab(), numberRun()] })
+        : new Paragraph({ tabStops: [{ type: TabStopType.CENTER, position: Math.round(cw / 2) }, { type: TabStopType.RIGHT, position: cw }], children: [tab(), ...textRuns(item.text), tab(), numberRun()] })]
+    }
+    return [item.align === 'left'
+      ? new Paragraph({ tabStops: [{ type: TabStopType.CENTER, position: Math.round(cw / 2) }], children: [...textRuns(item.text), tab(), numberRun()] })
+      : new Paragraph({ tabStops: [{ type: TabStopType.CENTER, position: Math.round(cw / 2) }, { type: TabStopType.RIGHT, position: cw }], children: [tab(), numberRun(), tab(), ...textRuns(item.text)] })]
+  }
   const headingStyle = (id: string, scale: number, italics = false) => ({ id, name: id, basedOn: 'Normal', next: 'Normal', quickFormat: true, run: { font, size: Math.round(size * scale), bold: true, italics, color: '000000' }, paragraph: { spacing: { before: 0 } } })
   const doc = new Document({
     title: options.title,
@@ -497,12 +540,12 @@ export async function buildDocx(parts: ExportPart[], options: ExportOptions): Pr
         page: {
           size: { width: twip(landscape ? h : w), height: twip(landscape ? w : h), orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
           pageNumbers: options.cover?.length ? { start: 0 } : undefined,
-          margin: { top: margin, right: margin, bottom: margin, left: margin, header: Math.round(margin / 2), footer: Math.round(margin / 2) },
+          margin: { top: tw(mg.t), right: tw(mg.r), bottom: tw(mg.b), left: tw(mg.l), header: format.header?.dist != null ? tw(format.header.dist * 96) : Math.round(tw(mg.t) / 2), footer: format.footer?.dist != null ? tw(format.footer.dist * 96) : Math.round(tw(mg.b) / 2) },
         },
         titlePage: Boolean(options.cover?.length),
       },
-      headers: format.numbers === 'top-right' ? { default: new Header({ children: [pageNumber] }), first: new Header({ children: [] }) } : { default: new Header({ children: [] }) },
-      footers: format.numbers === 'bottom-center' ? { default: new Footer({ children: [pageNumber] }), first: new Footer({ children: [] }) } : { default: new Footer({ children: [] }) },
+      headers: { default: new Header({ children: band('header') }), ...(options.cover?.length && { first: new Header({ children: [] }) }) },
+      footers: { default: new Footer({ children: band('footer') }), ...(options.cover?.length && { first: new Footer({ children: [] }) }) },
       children,
     }],
   })

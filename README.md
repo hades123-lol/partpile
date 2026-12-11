@@ -40,3 +40,10 @@ Owners can download a ZIP containing research parts, revision history, checklist
 - **Paper templates** when creating a project: Research paper, Thesis chapters 1–5, Lab report, Case study, Blank. Each part gets instructions and a word goal.
 - **Teacher report** (project menu): a PDF showing who handled which part, drafts sent, word counts and dates.
 - Motion and transitions respect "reduce motion" in the phone settings.
+- **Page break** ends a whole paper and starts a new one (also in Phone view).
+- **Margins** can be set for the top, bottom, left and right separately (Format > Margins).
+- **Header and footer** with your own text, alignment and distance from the edge. Use `{page}` and `{pages}` for page numbers. They appear in Page view, PDF and Word downloads. The Firestore rules were updated for `sides`, `header` and `footer`, so redeploy them.
+- **More writing tools:** text size for selected text, hanging indent (for references), copy and paste format, select all, copy, cut, paste, today's date, word count, read aloud. The tool bar is dark so it stays visible over white paper.
+- **Chat reactions:** tap a message, then choose love, like, haha, wow, sad or angry. Reactions are stored in a `reactions` map on each chat message, so the rules must be redeployed.
+- **Settings:** accent color, reduce motion, default editor view, spell check, keep screen on while writing, clear local drafts, What's new.
+- **Meetings:** if the place is a link (Google Meet, Zoom), the meeting shows a Join call button.

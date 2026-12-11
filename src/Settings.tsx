@@ -17,6 +17,23 @@ export function writeLocal(key: string, value: unknown) {
   } catch { return false }
 }
 
+export const PREF = { accent: 'partpile-accent', motion: 'partpile-motion', view: 'partpile-view', spell: 'partpile-spell', awake: 'partpile-awake' } as const
+export const accents = { orange: ['Orange', '#eb4b19'], blue: ['Blue', '#2f6bff'], green: ['Green', '#12a15a'], purple: ['Purple', '#7c4dff'], pink: ['Pink', '#e5387a'] } as const
+export type Accent = keyof typeof accents
+/** Puts the saved accent colour and motion choice on the page. Call at start and after a change. */
+export function applyAppearance() {
+  const accent = readLocal<string>(PREF.accent, 'orange')
+  const root = document.documentElement
+  if (accent in accents && accent !== 'orange') root.dataset.accent = accent; else delete root.dataset.accent
+  if (readLocal<boolean>(PREF.motion, false)) root.dataset.motion = 'off'; else delete root.dataset.motion
+}
+/** A saved choice on this phone that re-renders when it changes. */
+export function usePref<T>(key: string, fallback: T) {
+  const [value, setValue] = useState<T>(() => readLocal<T>(key, fallback))
+  const set = (next: T) => { writeLocal(key, next); setValue(next); applyAppearance() }
+  return [value, set] as const
+}
+
 export function useThemeState() {
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = readLocal<Theme>('partpile-theme', 'system')

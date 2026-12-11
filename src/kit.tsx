@@ -196,8 +196,9 @@ export function useRun() {
 
 /* ---------- sheets ---------- */
 export type MenuItem = { label: string; sub?: string; icon?: ReactNode; danger?: boolean; onClick: () => void; hidden?: boolean }
-export function MenuSheet({ title, items, onClose }: { title?: string; items: MenuItem[]; onClose: () => void }) {
+export function MenuSheet({ title, items, onClose, top }: { title?: string; items: MenuItem[]; onClose: () => void; top?: ReactNode }) {
   return <Sheet title={title ?? ''} onClose={onClose}>
+    {top}
     <div className="sheet-card">
       {items.filter(item => !item.hidden).map(item => <button key={item.label} className="dropdown-opt" style={item.danger ? { color: 'var(--danger)' } : undefined}
         onClick={() => { onClose(); item.onClick() }}>

@@ -1,8 +1,8 @@
 import { lookupDoi } from '../doi'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronRight, Copy, File as FileIcon, MapPin, Pin, PinOff, Plus, Send, Trash2, Users } from 'lucide-react'
+import { Check, ChevronRight, Copy, File as FileIcon, MapPin, Pin, PinOff, Plus, Send, Trash2, Users, Video } from 'lucide-react'
 import {
-  addEntry, addSource, assignMeetingTask, loadPdf, pinMessage, removeEntry, removeSource, setGoing, setResolved, updateSource, watchEntries, watchGoing, watchPinned, watchSources,
+  addEntry, addSource, assignMeetingTask, loadPdf, pinMessage, removeEntry, reactionKinds, removeSource, setGoing, setReaction, setResolved, updateSource, watchEntries, watchGoing, watchPinned, watchSources,
   type Entry, type Part, type Project, type Source,
 } from '../data'
 import { Appbar, Avatar, Avatars, Busy, ConfirmSheet, Field, MenuSheet, Page, Rows, Sec, clock, dayLabel, dueText, isoToday, longDate, shortDate, trackSync, useRun, useToast } from '../kit'
@@ -155,6 +155,10 @@ export function ChatPage({ id }: { id: string }) {
     setText('')
     void trackSync(addEntry(id, 'chat', uid, { text: body })).catch(() => { setText(body); say('The message didn’t send. Try again.', undefined, true) })
   }
+  function react(entry: Entry, kind: string) {
+    if (!writable) return
+    void trackSync(setReaction(id, entry.id, uid, entry.reactions?.[uid] === kind ? null : kind)).catch(() => say('That didn’t work. Try again.', undefined, true))
+  }
   let lastDay = ''
   return <Page foot={writable ? <div className="composer">
     <textarea className="box" rows={1} value={text} maxLength={1500} placeholder="Message the group" aria-label="Message" onChange={event => { setText(event.target.value); event.target.style.height = 'auto'; event.target.style.height = Math.min(120, event.target.scrollHeight) + 'px' }} />
@@ -164,25 +168,36 @@ export function ChatPage({ id }: { id: string }) {
     {pinned[0] && <div className="notice" style={{ marginTop: 12 }}><Pin size={16} style={{ flex: 'none', marginTop: 2 }} /><span>{pinned[0].text.slice(0, 160)}</span></div>}
     {!entries ? <div className="empty-note">Loading messages…</div> : !messages.length && <div className="empty-note">No messages yet. Say hi to your group.</div>}
     <div className="chat" role="log" style={{ paddingBottom: 70 }}>
-      {messages.map(entry => {
+      {messages.map((entry, index) => {
         const ms = entry.createdAt?.toMillis() ?? Date.now()
         const label = dayLabel(ms)
         const header = label !== lastDay ? <div className="day">{label}</div> : null
         lastDay = label
         const mine = entry.author === uid
         const who = data.name(id, entry.author)
+        const before = messages[index - 1]
+        const after = messages[index + 1]
+        const near = (a?: Entry, b?: Entry) => Boolean(a && b && a.author === b.author && Math.abs((a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0)) < 5 * 60_000 && dayLabel(a.createdAt?.toMillis() ?? 0) === dayLabel(b.createdAt?.toMillis() ?? 0))
+        const first = !near(before, entry)
+        const last = !near(entry, after)
+        const counts = reactionKinds.map(kind => ({ ...kind, n: Object.values(entry.reactions ?? {}).filter(value => value === kind.id).length })).filter(kind => kind.n > 0)
+        const mineKind = entry.reactions?.[uid]
         return <div key={entry.id}>{header}
-          <div className={'bub' + (mine ? ' me' : '')}>
-            {!mine && <Avatar name={who} size={28} />}
-            <div className="in" style={mine ? { maxWidth: '78%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' } : undefined}>
-              {!mine && <div className="who">{who} · {clock(ms)}</div>}
+          <div className={'bub' + (mine ? ' me' : '') + (first ? '' : ' cont') + (last ? ' end' : '')}>
+            {!mine && (last ? <Avatar name={who} size={28} /> : <span className="av-gap" />)}
+            <div className="in">
+              {!mine && first && <div className="who">{who} · {clock(ms)}</div>}
               {entry.pinned && <div className="pin">Pinned</div>}
-              <button className="tx" style={{ display: 'block', textAlign: 'left', ...(mine ? { background: 'var(--ink)', color: 'var(--on-ink)', boxShadow: 'none', borderRadius: '20px 20px 6px 20px' } : {}) }} onClick={() => setMenu(entry)}>{entry.text}</button>
+              <button className="tx" onClick={() => setMenu(entry)}>{entry.text}</button>
+              {counts.length > 0 && <div className="reacts">{counts.map(kind => <button key={kind.id} className={'rx' + (mineKind === kind.id ? ' mine' : '')} aria-label={kind.label + ', ' + kind.n + (mineKind === kind.id ? ', yours. Tap to remove' : '')} disabled={!writable}
+                onClick={() => react(entry, kind.id)}><span>{kind.emoji}</span>{kind.n > 1 && <b>{kind.n}</b>}</button>)}</div>}
+              {mine && last && <div className="when">{clock(ms)}</div>}
             </div></div></div>
       })}
       <div ref={end} />
     </div>
-    {menu && <MenuSheet title="Message" onClose={() => setMenu(undefined)} items={[
+    {menu && <MenuSheet title="Message" onClose={() => setMenu(undefined)} top={writable ? <div className="react-bar" role="group" aria-label="React to this message">{reactionKinds.map(kind =>
+      <button key={kind.id} className={menu.reactions?.[uid] === kind.id ? 'on' : ''} aria-label={kind.label} aria-pressed={menu.reactions?.[uid] === kind.id} onClick={() => { react(menu, kind.id); setMenu(undefined) }}>{kind.emoji}</button>)}</div> : undefined} items={[
       { label: 'Copy text', icon: <Copy size={20} />, onClick: () => void navigator.clipboard?.writeText(menu.text).then(() => say('Copied')).catch(() => say('Copy didn’t work.', undefined, true)) },
       { label: menu.pinned ? 'Unpin message' : 'Pin message', icon: menu.pinned ? <PinOff size={20} /> : <Pin size={20} />, hidden: !leader, onClick: () => void trackSync(pinMessage(id, menu.id, !menu.pinned)).catch(() => say('That didn’t work. Try again.', undefined, true)) },
       { label: 'Remove message', icon: <Trash2 size={20} />, danger: true, hidden: !writable || (menu.author !== uid && !leader), onClick: () => void trackSync(removeEntry(id, 'chat', menu.id)).catch(() => say('That didn’t work. Try again.', undefined, true)) },
@@ -195,6 +210,7 @@ const split = (entry: Entry) => {
   const [when, ...place] = (entry.slides || '').split('|')
   return { when: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when) ? when : '', place: place.join('|') }
 }
+const isLink = (text: string) => /^https:\/\/[^\s]+$/.test(text)
 const whenMs = (when: string) => new Date(when).getTime()
 const whenText = (when: string) => {
   const date = new Date(when)
@@ -216,7 +232,8 @@ function NextMeeting({ project, entry }: { project: string; entry: Entry }) {
     <button style={{ display: 'block', width: '100%', textAlign: 'left' }} onClick={() => push({ n: 'meeting', id: project, entry: entry.id })}>
       <div style={{ fontWeight: 650, fontSize: 18 }}>{whenText(when)}</div>
       <div className="mid" style={{ fontSize: 14, marginTop: 4 }}>{entry.title}</div>
-      {place && <div className="row mid" style={{ marginTop: 8, fontSize: 14, gap: 8 }}><MapPin size={16} />{place}</div>}
+      {place && (isLink(place) ? <a className="btn d" style={{ marginTop: 12 }} href={place} target="_blank" rel="noopener noreferrer"><Video size={18} />Join call</a>
+        : <div className="row mid" style={{ marginTop: 8, fontSize: 14, gap: 8 }}><MapPin size={16} />{place}</div>)}
     </button>
     <div className="row" style={{ marginTop: 14, gap: 10 }}><div className="mid sp" style={{ fontSize: 13 }}>{yes.length} of {members.length} {yes.length === 1 ? 'is' : 'are'} going</div><Avatars names={yes.map(member => member.name)} /></div>
     <div className="row" style={{ marginTop: 16 }}>
@@ -273,7 +290,8 @@ export function MeetingForm({ id }: { id: string }) {
       <div className="sp"><Field label="Date"><input className="inp" type="date" value={date} onChange={event => setDate(event.target.value)} /></Field></div>
       <div style={{ width: 130 }}><Field label="Time"><input className="inp" type="time" value={time} onChange={event => setTime(event.target.value)} /></Field></div>
     </div>
-    <Field label="Place" hint="(optional)"><input className="inp" value={place} maxLength={70} onChange={event => setPlace(event.target.value)} placeholder="School library, second floor" /></Field>
+    <Field label="Place" hint="(optional)"><input className="inp" value={place} maxLength={70} inputMode="url" autoCapitalize="none" onChange={event => setPlace(event.target.value)} placeholder="School library, or a Meet or Zoom link" />
+      <a className="link" style={{ display: 'inline-block', marginTop: 8 }} href="https://meet.google.com/new" target="_blank" rel="noopener noreferrer">Make a Google Meet link</a></Field>
     <Field label="Notes" hint="(optional)"><textarea className="inp" value={notes} maxLength={3000} onChange={event => setNotes(event.target.value)} placeholder="Agenda or what you decided" /></Field>
   </Page>
 }
@@ -297,7 +315,8 @@ export function MeetingPage({ id, entry: entryId }: { id: string; entry: string 
     <Appbar title="Meeting" />
     <h1 className="title26">{entry.title}</h1>
     {when && <div className="meta">{whenText(when)}</div>}
-    {place && <div className="row mid" style={{ marginTop: 6, fontSize: 14, gap: 8 }}><MapPin size={16} />{place}</div>}
+    {place && (isLink(place) ? <a className="link" style={{ marginTop: 6, display: 'inline-flex', gap: 6, alignItems: 'center' }} href={place} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()}><Video size={16} />Join call</a>
+      : <div className="row mid" style={{ marginTop: 6, fontSize: 14, gap: 8 }}><MapPin size={16} />{place}</div>)}
     <Sec title="Notes" />
     <div className="card" style={{ padding: 18, whiteSpace: 'pre-wrap', lineHeight: 1.5, fontSize: 15, overflowWrap: 'anywhere' }}>{entry.text || <span className="mid">No notes were added.</span>}</div>
     <Sec title="Action item" />

@@ -1,5 +1,5 @@
 import type { PaperFormat } from '../data'
-import { GAP, LINE_FACTOR, pageSize } from './model'
+import { GAP, LINE_FACTOR, pageSize, paperRatio, sides } from './model'
 
 const BLOCKS = 'p,h1,h2,h3,li'
 
@@ -139,7 +139,8 @@ export function clearLayout(root: HTMLElement) {
 /** Lays the document out on pages: returns number of pages. */
 export function layoutPages(root: HTMLElement, format: PaperFormat): number {
   const { h: ph } = pageSize(format)
-  const m = format.margin * 96
+  const mg = sides(format)
+  const m = mg.t
   const stride = ph + GAP
   const rootBox = root.getBoundingClientRect()
   const scale = root.offsetWidth ? rootBox.width / root.offsetWidth || 1 : 1
@@ -167,6 +168,11 @@ export function layoutPages(root: HTMLElement, format: PaperFormat): number {
     }
   }
   gather()
+  // Phone view: text flows on one long sheet, but a page break ends a whole paper and starts another one.
+  const sheetH = format.view ? format.view * paperRatio(format) : 0
+  const band = 44
+  let segStart = 0
+  let breaks = 0
 
   let guard = 0
   let i = 0
@@ -176,10 +182,18 @@ export function layoutPages(root: HTMLElement, format: PaperFormat): number {
     const top = y(box.top)
     const bottom = y(box.bottom)
     const p = pageOf(top)
-    const limit = p * stride + ph - m
+    const limit = p * stride + ph - mg.b
     const nextTop = (p + 1) * stride + m
 
     if (b.classList.contains('pb')) {
+      if (format.view) {
+        const filler = Math.max(mg.b, sheetH - (top - segStart))
+        b.style.height = Math.round(filler + band) + 'px'
+        segStart = y(b.getBoundingClientRect().bottom)
+        breaks++
+        i++
+        continue
+      }
       b.style.height = Math.max(1, nextTop - top) + 'px'
       i++
       continue
@@ -241,6 +255,12 @@ export function layoutPages(root: HTMLElement, format: PaperFormat): number {
     // re-measure the same block on the next page
   }
 
+  if (format.view) {
+    const lastBox = queue.length ? queue[queue.length - 1].getBoundingClientRect() : null
+    const used = lastBox ? y(lastBox.bottom) - segStart : 0
+    if (breaks) root.style.setProperty('--tail', Math.max(0, Math.round(sheetH - used - mg.b)) + 'px')
+    else root.style.removeProperty('--tail')
+  }
   for (const block of queue) {
     block.setAttribute('data-page', String(pageOf(y(block.getBoundingClientRect().top))))
   }

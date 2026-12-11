@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app'
 import { connectAuthEmulator, getAuth } from 'firebase/auth'
 import {
-  Bytes, collection, connectFirestoreEmulator, deleteDoc, doc, getDoc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, where,
+  Bytes, collection, connectFirestoreEmulator, deleteDoc, deleteField, doc, getDoc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, where,
   runTransaction, serverTimestamp, setDoc, updateDoc, writeBatch, type DocumentData, type Timestamp,
 } from 'firebase/firestore'
 
@@ -31,9 +31,16 @@ function db() {
 export const statuses = ['To do', 'In progress', 'Submitted', 'Needs revision', 'Approved'] as const
 export type Status = typeof statuses[number]
 export type PartFields = { title: string; instructions: string; assignee: string; coauthors?: string[]; due: string; words?: number }
+export type HeaderFooter = { text: string; align: 'left' | 'center' | 'right'; dist?: number }
 export type PaperFormat = {
   font: string; size: number; line: number; after: number; indent: boolean
-  margin: number; page: 'Short' | 'A4' | 'Legal'; orientation: 'portrait' | 'landscape'; numbers: 'none' | 'top-right' | 'bottom-center'
+  margin: number
+  /** Per side margins in inches. When missing, every side uses `margin`. */
+  sides?: { t: number; b: number; l: number; r: number }
+  /** Text printed at the top or bottom of every page. `{page}` and `{pages}` are replaced with numbers. */
+  header?: HeaderFooter
+  footer?: HeaderFooter
+  page: 'Short' | 'A4' | 'Legal'; orientation: 'portrait' | 'landscape'; numbers: 'none' | 'top-right' | 'bottom-center'
   /** Only while writing on a phone: one long page this many pixels wide. Never saved. */
   view?: number
 }
@@ -56,7 +63,11 @@ export type EntryFields = {
   title: string; text: string; assignee: string; slides: string; position: number;
   part: string; revision: string; paragraph: number;
 }
-export type Entry = EntryFields & { id: string; author: string; createdAt: Timestamp | null; pinned?: boolean; resolved?: boolean }
+export type Entry = EntryFields & { id: string; author: string; createdAt: Timestamp | null; pinned?: boolean; resolved?: boolean; reactions?: Record<string, string> }
+export const reactionKinds = [
+  { id: 'heart', emoji: '❤️', label: 'Love' }, { id: 'like', emoji: '👍', label: 'Like' }, { id: 'haha', emoji: '😂', label: 'Haha' },
+  { id: 'wow', emoji: '😮', label: 'Wow' }, { id: 'sad', emoji: '😢', label: 'Sad' }, { id: 'angry', emoji: '😡', label: 'Angry' },
+] as const
 export type ChecklistItem = { id: string; title: string; done: boolean }
 export const isAssigned = (part: Part, uid: string) => part.assignee === uid || (part.coauthors?.includes(uid) ?? false)
 export const pdfLimit = 5 * 1024 * 1024
@@ -244,6 +255,10 @@ export function watchEntries(project: string, kind: EntryKind, done: (entries: E
 export function watchPinned(project: string, done: (entries: Entry[]) => void, fail: Fail) {
   return onSnapshot(query(collection(projectRef(project), 'chat'), where('pinned', '==', true)),
     snapshot => done(snapshot.docs.map(row<Entry>)), fail)
+}
+/** One reaction per person on a chat message. Pass null to take yours back. */
+export function setReaction(project: string, entry: string, uid: string, kind: string | null) {
+  return updateDoc(doc(projectRef(project), 'chat', entry), { ['reactions.' + uid]: kind ?? deleteField() })
 }
 export function pinMessage(project: string, entry: string, pinned: boolean) {
   return updateDoc(doc(projectRef(project), 'chat', entry), { pinned })

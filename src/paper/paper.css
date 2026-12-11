@@ -29,6 +29,15 @@
 .paper-root .pb { position: relative; display: block; -webkit-user-select: none; user-select: none; height: 1px }
 .paper-root .pb::before { content: ""; position: absolute; left: 0; right: 0; top: 0; border-top: 1.5px dashed #1c1e2255 }
 .paper-root .pb::after { content: "Page break"; position: absolute; left: 50%; top: 0; translate: -50% -50%; background: #fff; padding: 0 10px; font: 600 12px Geist, system-ui, sans-serif; color: #6b6f77; text-indent: 0 }
+.paper-root.phone .pb { height: 60px; margin: 0 calc(-1 * var(--mr, 16px)) 0 calc(-1 * var(--ml, 16px)); background: none; box-shadow: none; pointer-events: none }
+.paper-root.phone .pb::before { content: ""; position: absolute; left: 0; right: 0; bottom: -14px; top: auto; height: 72px; border: 0; --g: var(--bg, #ececee); pointer-events: none;
+  background:
+    radial-gradient(circle at 100% 0, transparent 13.5px, var(--g) 14px) 0 0 / 14px 14px no-repeat, radial-gradient(circle at 0 0, transparent 13.5px, var(--g) 14px) 100% 0 / 14px 14px no-repeat,
+    radial-gradient(circle at 100% 100%, transparent 13.5px, var(--g) 14px) 0 100% / 14px 14px no-repeat, radial-gradient(circle at 0 100%, transparent 13.5px, var(--g) 14px) 100% 100% / 14px 14px no-repeat,
+    linear-gradient(#14161e3a, transparent) 0 14px / 100% 7px no-repeat, linear-gradient(transparent, #14161e3a) 0 51px / 100% 7px no-repeat,
+    linear-gradient(var(--g), var(--g)) 0 14px / 100% 44px no-repeat }
+.paper-root.phone .pb::after { top: auto; bottom: 22px; translate: -50% 50%; background: transparent; color: var(--mid, #6b6f77); font-weight: 600; font-size: 11.5px }
+.paper-root.phone::after { content: ""; display: block; height: var(--tail, 0px); pointer-events: none }
 .paper-root ::selection { background: #eb4b1938 }
 
 /* ---- picture handles ---- */
@@ -38,3 +47,4 @@
 .paper-handle[data-c="tr"] { left: 100%; top: 0; cursor: nesw-resize }
 .paper-handle[data-c="bl"] { left: 0; top: 100%; cursor: nesw-resize }
 .paper-handle[data-c="br"] { left: 100%; top: 100%; cursor: nwse-resize }
+.paper-hf { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 96px) }

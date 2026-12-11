@@ -2,23 +2,24 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, BookOpen, Bold, CaseSensitive, ChevronDown, ChevronRight, Check, Crop, Droplets, Highlighter, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers, Link as LinkIcon, List, ListOrdered, Minus, Omega, Plus, Redo2, RemoveFormatting, Replace, RotateCw,
-  LayoutGrid, Search, SeparatorHorizontal, Strikethrough, Subscript, Superscript, Trash2, Type, Underline, Undo2, X, FilePlus2, Hash, ZoomIn, SpellCheck, Image as ImageIcon, FileText, Copy,
+  LayoutGrid, Search, SeparatorHorizontal, Strikethrough, Subscript, Superscript, Trash2, Type, Underline, Undo2, X, FilePlus2, Hash, ZoomIn, SpellCheck, Image as ImageIcon, FileText, Copy, Scissors, ClipboardPaste, TextSelect, Calendar, Volume2, Paintbrush, Hash as HashIcon, IndentIncrease as Hang,
 } from 'lucide-react'
 import { diffChars } from 'diff'
-import { defaultPaper, type PaperFormat } from '../data'
+import { PREF, readLocal } from '../Settings'
+import { defaultPaper, type HeaderFooter, type PaperFormat } from '../data'
 import { Sheet } from '../ui'
 import { PaperFrame, syncInline, useFitScale, useWidth, viewFormat, type Zoom } from './Frame'
 import { clearLayout, layoutPages, restoreSelection, saveSelection } from './layout'
 import { cropSource, pictureFromFile, rotateSource } from './images'
 import {
   GAP, IMAGE_BUDGET, clamp, cleanHtml, countWords, fonts, imagesSize, lineNames, newId, normalizeBlocks, normalizeFormat, pageNames, pageSize, pageTop, plainText,
-  sanitizeHtml, serializeDoc, totalHeight, type PaperDoc, type PaperImage,
+  fontStack, sanitizeHtml, serializeDoc, sides, totalHeight, type PaperDoc, type PaperImage,
 } from './model'
 
 export type CiteSource = { id: string; title: string; citation: string }
 type Snap = { html: string; images: PaperImage[]; sel: ReturnType<typeof saveSelection> }
 type SheetName = null | 'format' | 'line' | 'font' | 'after' | 'margins' | 'size' | 'text' | 'insert' | 'cite' | 'tools' | 'link' | 'symbols' | 'find' | 'numbers' | 'orient' | 'paper'
-  | 'case' | 'pictures' | 'pages' | 'layer' | 'opacity' | 'crop' | 'delete-page'
+  | 'case' | 'pictures' | 'pages' | 'layer' | 'opacity' | 'crop' | 'delete-page' | 'selfont' | 'count' | 'sides' | 'hf'
 
 const symbols = ['©', '®', '™', '°', '±', '×', '÷', '≤', '≥', '≠', '≈', '√', '∑', 'π', 'α', 'β', 'γ', 'μ', 'σ', 'Ω', '§', '¶', '•', '–', '—', '“', '”', '‘', '’', '€', '₱', '½', '¼', '¾', '²', '³', '→', '←', '✓']
 const textColors = ['#111111', '#c4281f', '#1b5fbf', '#1d7a4a']
@@ -114,13 +115,13 @@ export function PaperEditor(props: Props) {
   const pagesRef = useRef(1)
   const [sheet, setSheet] = useState<SheetName>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [zoom, setZoom] = useState<Zoom>('phone')
+  const [zoom, setZoom] = useState<Zoom>(() => readLocal<string>(PREF.view, 'phone') === 'page' ? 'fit' : 'phone')
   const [saved, setSaved] = useState<'saved' | 'saving' | 'error'>('saved')
   const [words, setWords] = useState(0)
   const [page, setPage] = useState(1)
   const [message, setMessage] = useState('')
   const [tick, setTick] = useState(0)
-  const [spell, setSpell] = useState(false)
+  const [spell, setSpell] = useState(() => readLocal<boolean>(PREF.spell, false))
   const [fmt, setFmt] = useState<Record<string, boolean | string>>({})
   const [viewport, setViewport] = useState<{ h: number; top: number } | null>(null)
   const [findText, setFindText] = useState('')
@@ -344,6 +345,7 @@ export function PaperEditor(props: Props) {
           strike: document.queryCommandState('strikeThrough'), sub: document.queryCommandState('subscript'), sup: document.queryCommandState('superscript'),
           ul: list === 'UL', ol: list === 'OL', style: styleNames[block?.tagName === 'LI' ? 'P' : block?.tagName ?? 'P'] ?? 'Normal',
           align: block ? (block.style.textAlign || (block.tagName === 'H1' ? 'center' : 'left')) : 'left',
+          size: el ? String(Math.round(parseFloat(getComputedStyle(el).fontSize) * 0.75 * 10) / 10) : '',
         })
       } catch { /* ignore */ }
     }
@@ -472,6 +474,95 @@ export function PaperEditor(props: Props) {
     }
   })
   const insertText = (text: string) => exec('insertText', text)
+  /* Word-like extras */
+  const hasSel = () => { const sel = window.getSelection(); return Boolean(sel && sel.rangeCount && !sel.isCollapsed) }
+  const sizeSelection = (pt: number) => edit(root => {
+    if (!hasSel()) { setMessage('Select some text first.'); return }
+    document.execCommand('styleWithCSS', false, 'false')
+    document.execCommand('fontSize', false, '7')
+    document.execCommand('styleWithCSS', false, 'true')
+    root.querySelectorAll('font[size="7"]').forEach(old => {
+      const span = document.createElement('span')
+      span.style.fontSize = clamp(pt, 6, 72) + 'pt'
+      while (old.firstChild) span.append(old.firstChild)
+      span.querySelectorAll<HTMLElement>('[style*="font-size"]').forEach(inner => { inner.style.removeProperty('font-size'); if (!inner.getAttribute('style')) inner.removeAttribute('style') })
+      old.replaceWith(span)
+    })
+  })
+  const stepSize = (dir: 1 | -1) => sizeSelection(Math.max(6, Math.min(72, Math.round((Number(fmt.size) || format.size) + dir))))
+  const hanging = () => edit(root => {
+    for (const block of selectedBlocks(root)) {
+      if (block.tagName !== 'P') continue
+      if (block.style.textIndent === '-48px') {
+        block.style.removeProperty('text-indent')
+        if (parseInt(block.style.marginLeft || '0', 10) === 48) block.style.removeProperty('margin-left')
+      } else {
+        block.style.textIndent = '-48px'
+        if ((parseInt(block.style.marginLeft || '0', 10) || 0) < 48) block.style.marginLeft = '48px'
+      }
+      if (!block.getAttribute('style')) block.removeAttribute('style')
+    }
+  })
+  const selectAll = () => { rootRef.current?.focus(); document.execCommand('selectAll') }
+  const clip = (kind: 'copy' | 'cut') => { if (!hasSel()) { setMessage('Select some text first.'); return }; if (kind === 'cut') exec('cut'); else document.execCommand('copy') }
+  const pastePlain = async () => {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text) { setMessage('Nothing to paste.'); return }
+      exec('insertText', text.replace(/\r\n?/g, '\n'))
+    } catch { setMessage('Your phone didn’t allow pasting here. Press and hold in the paper, then tap Paste.') }
+  }
+  const insertDate = () => exec('insertText', new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }))
+  const painter = useRef<{ bold: boolean; italic: boolean; underline: boolean; strike: boolean; color: string; bg: string; size: number; family: string } | null>(null)
+  const [painting, setPainting] = useState(false)
+  const [hfText, setHfText] = useState<{ header?: string; footer?: string }>({})
+  const copyFormat = () => {
+    const sel = window.getSelection()
+    const node = sel?.anchorNode
+    const el = node instanceof HTMLElement ? node : node?.parentElement
+    if (!el || !rootRef.current?.contains(el)) { setMessage('Tap inside the text you want to copy from.'); return }
+    const cs = getComputedStyle(el)
+    painter.current = {
+      bold: document.queryCommandState('bold'), italic: document.queryCommandState('italic'), underline: document.queryCommandState('underline'), strike: document.queryCommandState('strikeThrough'),
+      color: cs.color, bg: cs.backgroundColor, size: Math.round(parseFloat(cs.fontSize) * 0.75 * 10) / 10, family: cs.fontFamily,
+    }
+    setPainting(true)
+    setMessage('Format copied. Select text, then tap Paste format.')
+  }
+  const pasteFormat = () => {
+    const saved = painter.current
+    if (!saved) { setMessage('Copy a format first.'); return }
+    if (!hasSel()) { setMessage('Select the text to change.'); return }
+    edit(() => {
+      document.execCommand('styleWithCSS', false, 'true')
+      const want: [boolean, string, string][] = [[saved.bold, 'bold', 'bold'], [saved.italic, 'italic', 'italic'], [saved.underline, 'underline', 'underline'], [saved.strike, 'strikeThrough', 'strikeThrough']]
+      for (const [on, name] of want.map(item => [item[0], item[1]] as const)) if (document.queryCommandState(name) !== on) document.execCommand(name)
+      document.execCommand('foreColor', false, saved.color)
+      if (!/rgba\([^)]*,\s*0\)|transparent/.test(saved.bg)) document.execCommand('hiliteColor', false, saved.bg)
+      document.execCommand('fontName', false, saved.family)
+    })
+    sizeSelection(saved.size)
+    setPainting(false)
+  }
+  const readAloud = () => {
+    const synth = window.speechSynthesis
+    if (!synth) { setMessage('Your browser can’t read aloud.'); return }
+    if (synth.speaking) { synth.cancel(); return }
+    const sel = window.getSelection()?.toString().trim()
+    const text = sel || (rootRef.current?.innerText ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) { setMessage('There is nothing to read yet.'); return }
+    synth.speak(new SpeechSynthesisUtterance(text.slice(0, 20000)))
+    setMessage('Reading aloud. Tap Read aloud again to stop.')
+  }
+  const stats = () => {
+    const text = (rootRef.current?.innerText ?? '').replace(/ /g, ' ')
+    const words = countWords(text)
+    return {
+      words, chars: text.replace(/\n/g, '').length, noSpaces: text.replace(/\s/g, '').length,
+      paragraphs: Array.from(rootRef.current?.querySelectorAll('p,h1,h2,h3,li') ?? []).filter(el => (el.textContent ?? '').trim()).length,
+      sentences: (text.match(/[^.!?]+[.!?]+/g) ?? []).length || (words ? 1 : 0), minutes: Math.max(words ? 1 : 0, Math.round(words / 200)),
+    }
+  }
   const insertLink = () => {
     let url = linkUrl.trim()
     if (!/^https?:\/\//i.test(url)) url = 'https://' + url
@@ -624,9 +715,9 @@ export function PaperEditor(props: Props) {
       if (imagesSize(imagesRef.current) + image.src.length > IMAGE_BUDGET) throw new Error('This paper already has a lot of pictures. Remove one or use a smaller picture.')
       const f = formatRef.current
       const size = pageSize(f)
-      const m = f.margin * 96
+      const m = sides(f).l
       if (mode === 'watermark') {
-        image.w = Math.min(size.w - 2 * m, 380)
+        image.w = Math.min(size.w - m - sides(f).r, 380)
         image.h = Math.round(image.w * (image.h / Math.max(1, image.w === 0 ? 1 : (image.w))))
       }
       const ratio = image.h / Math.max(1, image.w)
@@ -717,7 +808,7 @@ export function PaperEditor(props: Props) {
     if (!root || !current || current.layer === layer) return
     takeSnap()
     const f = formatRef.current
-    const content = pageSize(f).w - 2 * f.margin * 96
+    const content = pageSize(f).w - sides(f).l - sides(f).r
     clearLayout(root)
     if (layer === 'inline') {
       const el = document.createElement('img')
@@ -740,9 +831,9 @@ export function PaperEditor(props: Props) {
       if (current.layer === 'inline') {
         syncInline(root, imagesRef.current)
         const el = root.querySelector<HTMLElement>(`img[data-img="${id}"]`)
-        const abs = el ? el.offsetTop : pageTop(f, 0) + f.margin * 96
+        const abs = el ? el.offsetTop : pageTop(f, 0) + sides(f).t
         const spot = place(abs, current.h)
-        patchImage(id, { layer, x: clamp(el ? el.offsetLeft : f.margin * 96, 0, pageSize(f).w - current.w), ...spot })
+        patchImage(id, { layer, x: clamp(el ? el.offsetLeft : sides(f).l, 0, pageSize(f).w - current.w), ...spot })
         el?.remove()
       } else patchImage(id, { layer })
     }
@@ -958,6 +1049,9 @@ export function PaperEditor(props: Props) {
         <Btn label="Italic" active={!!fmt.italic} on={() => exec('italic')}><Italic size={20} /></Btn>
         <Btn label="Underline" active={!!fmt.underline} on={() => exec('underline')}><Underline size={20} /></Btn>
         <Btn label="Strikethrough" active={!!fmt.strike} on={() => exec('strikeThrough')}><Strikethrough size={20} /></Btn>
+        <Btn label="Smaller text" on={() => stepSize(-1)}><span className="dock-a">A<small>−</small></span></Btn>
+        <Btn label="Bigger text" on={() => stepSize(1)}><span className="dock-a">A<small>+</small></span></Btn>
+        <Btn label="Text color and highlight" on={() => setSheet('text')}><Highlighter size={20} /></Btn>
         <i />
         <Btn label="Align left" active={fmt.align === 'left'} on={() => setAlign('left')}><AlignLeft size={20} /></Btn>
         <Btn label="Center" active={fmt.align === 'center'} on={() => setAlign('center')}><AlignCenter size={20} /></Btn>
@@ -1002,8 +1096,9 @@ export function PaperEditor(props: Props) {
         <Row label="Space after paragraph" value={format.after + ' pt'} on={() => setSheet('after')} />
         <div className="sheet-row"><b>First line indent</b><span className="sp" />
           <button className={'switch' + (format.indent ? ' on' : '')} role="switch" aria-checked={format.indent} aria-label="First line indent" onClick={() => setFormat({ indent: !format.indent })}><i /></button></div>
-        <Row label="Margins" value={format.margin + ' in'} on={() => setSheet('margins')} />
+        <Row label="Margins" value={format.sides ? 'Custom' : format.margin + ' in'} on={() => setSheet('margins')} />
         <Row label="Paper size" value={pageNames[format.page]} on={() => setSheet('paper')} />
+        <Row label="Header and footer" value={format.header || format.footer ? 'On' : 'Off'} on={() => setSheet('hf')} />
       </div>
       <button className="btn d wide" onClick={close}>Done</button>
     </Sheet>}
@@ -1011,7 +1106,27 @@ export function PaperEditor(props: Props) {
     {sheet === 'font' && <Choice title="Font" back={() => setSheet('format')} options={fonts.map(f => [f, f] as [string, string])} value={format.font} pick={v => { setFormat({ font: v }); setSheet('format') }} />}
     {sheet === 'line' && <Choice title="Line spacing" back={() => setSheet('format')} options={lineNames.map(([v, n]) => [String(v), n] as [string, string])} value={String(format.line)} pick={v => { setFormat({ line: Number(v) }); setSheet('format') }} />}
     {sheet === 'after' && <Choice title="Space after paragraph" back={() => setSheet('format')} options={[0, 6, 8, 10, 12].map(n => [String(n), n + ' pt'] as [string, string])} value={String(format.after)} pick={v => { setFormat({ after: Number(v) }); setSheet('format') }} />}
-    {sheet === 'margins' && <Choice title="Margins" back={() => setSheet('format')} options={[0.5, 0.75, 1, 1.25, 1.5].map(n => [String(n), n + ' in'] as [string, string])} value={String(format.margin)} pick={v => { setFormat({ margin: Number(v) }); setSheet('format') }} />}
+    {sheet === 'margins' && <Sheet title="Margins" onClose={() => setSheet('format')} action={<span className="mid">Whole paper</span>}>
+      <div className="sheet-card pad">
+        <div className="sheet-label">Presets</div>
+        <div className="chips" style={{ marginTop: 0 }}>{([['Normal', 1], ['Narrow', 0.5], ['Moderate', 0.75], ['Wide', 1.5]] as const).map(([name, n]) =>
+          <button key={name} className={'chip' + (!format.sides && format.margin === n ? ' on' : '')} onClick={() => setFormat({ margin: n, sides: undefined })}>{name} · {n}"</button>)}</div>
+      </div>
+      <div className="sheet-card">
+        {([['t', 'Top'], ['b', 'Bottom'], ['l', 'Left'], ['r', 'Right']] as const).map(([k, label]) => {
+          const now = format.sides?.[k] ?? format.margin
+          const set = (n: number) => setFormat({ sides: { ...{ t: format.margin, b: format.margin, l: format.margin, r: format.margin }, ...format.sides, [k]: Math.round(Math.min(3, Math.max(0.25, n)) * 100) / 100 } })
+          return <div className="sheet-row" key={k}><b>{label}</b><span className="sp" />
+            <button className="circ sm" aria-label={label + ' margin smaller'} disabled={now <= 0.25} onClick={() => set(now - 0.25)}><Minus size={18} /></button>
+            <span className="stepval">{now} in</span>
+            <button className="circ sm" aria-label={label + ' margin larger'} disabled={now >= 3} onClick={() => set(now + 0.25)}><Plus size={18} /></button></div>
+        })}
+      </div>
+      {zoom === 'phone' && <p className="sheet-note">Margins show in Page view and in the file you download. Phone view keeps text wide so it’s easy to read.</p>}
+      <div className="row" style={{ gap: 8 }}>
+        {zoom === 'phone' && <button className="btn sp" onClick={() => { setZoom('fit'); setSheet(null) }}>See page view</button>}
+        <button className="btn d sp" onClick={() => setSheet('format')}>Done</button></div>
+    </Sheet>}
     {sheet === 'paper' && <Choice title="Paper size" back={() => setSheet('format')} options={(['Short', 'A4', 'Legal'] as const).map(k => [k, pageNames[k]] as [string, string])} value={format.page} pick={v => { setFormat({ page: v as PaperFormat['page'] }); setSheet('format') }} />}
     {sheet === 'orient' && <Choice title="Orientation" back={() => setSheet('tools')} options={[['portrait', 'Portrait'], ['landscape', 'Landscape']]} value={format.orientation} pick={v => { setFormat({ orientation: v as PaperFormat['orientation'] }); setSheet(null) }} />}
     {sheet === 'numbers' && <Choice title="Page numbers" back={() => setSheet('tools')} options={[['none', 'None'], ['top-right', 'Top right'], ['bottom-center', 'Bottom center']]} value={format.numbers} pick={v => { setFormat({ numbers: v as PaperFormat['numbers'] }); setSheet(null) }} />}
@@ -1024,6 +1139,11 @@ export function PaperEditor(props: Props) {
           <button key={tag} className="style-row" onClick={() => setStyle(tag)}><span style={{ font: `${weight} ${size}px 'Times New Roman', 'Liberation Serif', serif` }}>{label}</span>{fmt.style === name && <Check size={18} />}</button>)}
       </div>
       <div className="sheet-card pad">
+        <div className="sheet-label">Size of selected text</div>
+        <div className="sheet-row" style={{ padding: 0 }}><span className="sp" />
+          <button className="circ sm" aria-label="Smaller text" onClick={() => stepSize(-1)}><Minus size={18} /></button>
+          <span className="stepval">{fmt.size || format.size} pt</span>
+          <button className="circ sm" aria-label="Bigger text" onClick={() => stepSize(1)}><Plus size={18} /></button></div>
         <div className="sheet-label">Align</div>
         <div className="seg4">{([['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight], ['justify', AlignJustify]] as const).map(([a, Icon]) =>
           <button key={a} className={fmt.align === a ? 'on' : ''} aria-label={'Align ' + a} onClick={() => setAlign(a)}><Icon size={20} /></button>)}</div>
@@ -1086,8 +1206,12 @@ export function PaperEditor(props: Props) {
       <div className="tools-scroll">
         <div className="sheet-label g">Text</div>
         <div className="tile-grid">
-          <Tile label="Font" glyph="Aa" on={() => setSheet('font')} />
-          <Tile label="Size" glyph={String(format.size)} on={() => setSheet('size')} />
+          <Tile label="Text font" glyph="Aa" on={() => setSheet('selfont')} />
+          <Tile label="Bigger text" glyph="A+" on={() => stepSize(1)} />
+          <Tile label="Smaller text" glyph="A-" on={() => stepSize(-1)} />
+          <Tile label="Paper font" glyph="Aa" on={() => setSheet('font')} />
+          <Tile label="Paper text size" glyph={String(format.size)} on={() => setSheet('size')} />
+          <Tile label={painting ? 'Paste format' : 'Copy format'} icon={<Paintbrush size={22} />} on={() => { setSheet(null); if (painting) pasteFormat(); else copyFormat() }} />
           <Tile label="Superscript" icon={<Superscript size={22} />} on={() => { setSheet(null); exec('superscript') }} />
           <Tile label="Subscript" icon={<Subscript size={22} />} on={() => { setSheet(null); exec('subscript') }} />
           <Tile label="Change case" icon={<CaseSensitive size={22} />} on={() => setSheet('case')} />
@@ -1101,6 +1225,16 @@ export function PaperEditor(props: Props) {
           <Tile label="Line spacing" icon={<AlignJustify size={22} />} on={() => setSheet('line')} />
           <Tile label="Numbered list" icon={<ListOrdered size={22} />} on={() => { setSheet(null); exec('insertOrderedList') }} />
           <Tile label="Indent" icon={<IndentIncrease size={22} />} on={() => { setSheet(null); indent(1) }} />
+          <Tile label="Outdent" icon={<IndentDecrease size={22} />} on={() => { setSheet(null); indent(-1) }} />
+          <Tile label="Hanging indent" icon={<Hang size={22} />} on={() => { setSheet(null); hanging() }} />
+          <Tile label="Bulleted list" icon={<List size={22} />} on={() => { setSheet(null); exec('insertUnorderedList') }} />
+        </div>
+        <div className="sheet-label g">Edit</div>
+        <div className="tile-grid">
+          <Tile label="Select all" icon={<TextSelect size={22} />} on={() => { setSheet(null); selectAll() }} />
+          <Tile label="Copy" icon={<Copy size={22} />} on={() => { setSheet(null); clip('copy') }} />
+          <Tile label="Cut" icon={<Scissors size={22} />} on={() => { setSheet(null); clip('cut') }} />
+          <Tile label="Paste" icon={<ClipboardPaste size={22} />} on={() => { setSheet(null); void pastePlain() }} />
         </div>
         <div className="sheet-label g">Insert</div>
         <div className="tile-grid">
@@ -1108,6 +1242,7 @@ export function PaperEditor(props: Props) {
           <Tile label="Link" icon={<LinkIcon size={22} />} on={() => { setLinkUrl('https://'); setSheet('link') }} />
           <Tile label="Cite source" icon={<BookOpen size={22} />} on={() => setSheet('cite')} />
           <Tile label="Symbol" icon={<Omega size={22} />} on={() => setSheet('symbols')} />
+          <Tile label="Today’s date" icon={<Calendar size={22} />} on={() => { setSheet(null); insertDate() }} />
         </div>
         <div className="sheet-label g">Page</div>
         <div className="tile-grid">
@@ -1124,12 +1259,43 @@ export function PaperEditor(props: Props) {
         <div className="tile-grid">
           <Tile label="Find and replace" icon={<Search size={22} />} on={() => setSheet('find')} />
           <Tile label={spell ? 'Spell check on' : 'Spell check'} icon={<SpellCheck size={22} />} on={() => { setSpell(s => !s); setSheet(null) }} />
+          <Tile label="Word count" icon={<HashIcon size={22} />} on={() => setSheet('count')} />
+          <Tile label="Read aloud" icon={<Volume2 size={22} />} on={() => { setSheet(null); readAloud() }} />
           <Tile label="Pictures" icon={<ImageIcon size={22} />} on={() => setSheet('pictures')} />
           <Tile label={zoom === 'phone' ? 'Page view' : 'Phone view'} icon={<ZoomIn size={22} />} on={() => { setZoom(z => z === 'phone' ? 'fit' : 'phone'); setSheet(null) }} />
         </div>
       </div>
     </Sheet>}
 
+    {sheet === 'hf' && <Sheet title="Header and footer" onClose={() => setSheet('format')} action={<span className="mid">Every page</span>}>
+      {(['header', 'footer'] as const).map(where => {
+        const item = format[where]
+        const patch = (next: Partial<HeaderFooter>) => {
+          const merged = { text: item?.text ?? '', align: item?.align ?? (where === 'header' ? 'left' : 'center'), ...(item?.dist != null && { dist: item.dist }), ...next } as HeaderFooter
+          setFormat({ [where]: merged.text.trim() ? merged : undefined })
+        }
+        const edge = item?.dist ?? Math.round((where === 'header' ? sides(format).t : sides(format).b) / 2 / 96 * 100) / 100
+        return <div className="sheet-card pad" key={where}>
+          <div className="sheet-label">{where === 'header' ? 'Header' : 'Footer'}</div>
+          <input className="inp" maxLength={120} value={hfText[where] ?? item?.text ?? ''} placeholder={where === 'header' ? 'Example: Social Media and Study Habits' : 'Example: Page {page} of {pages}'}
+            aria-label={where === 'header' ? 'Header text' : 'Footer text'} onChange={event => { setHfText(prev => ({ ...prev, [where]: event.target.value })); patch({ text: event.target.value }) }} />
+          {item && <>
+            <div className="seg" role="group" aria-label={where + ' alignment'} style={{ marginTop: 10 }}>{(['left', 'center', 'right'] as const).map(a =>
+              <button key={a} className={item.align === a ? 'on' : ''} aria-pressed={item.align === a} onClick={() => patch({ align: a })}>{a[0].toUpperCase() + a.slice(1)}</button>)}</div>
+            <div className="sheet-row" style={{ padding: '10px 0 0' }}><b>Distance from edge</b><span className="sp" />
+              <button className="circ sm" aria-label={where + ' closer to edge'} disabled={edge <= 0.2} onClick={() => patch({ dist: Math.max(0.2, Math.round((edge - 0.1) * 100) / 100) })}><Minus size={18} /></button>
+              <span className="stepval">{edge} in</span>
+              <button className="circ sm" aria-label={where + ' farther from edge'} disabled={edge >= 1.5} onClick={() => patch({ dist: Math.min(1.5, Math.round((edge + 0.1) * 100) / 100) })}><Plus size={18} /></button></div></>}
+        </div>
+      })}
+      <p className="sheet-note">Type {'{page}'} to show the page number and {'{pages}'} for the total. They show in Page view and in downloads. Page numbers are in Tools.</p>
+      <button className="btn d wide" onClick={() => setSheet('format')}>Done</button>
+    </Sheet>}
+    {sheet === 'selfont' && <Choice title="Font for selected text" back={() => setSheet('tools')} options={fonts.map(f => [f, f] as [string, string])} value="" pick={v => { setSheet(null); exec('fontName', fontStack[v as keyof typeof fontStack]) }} />}
+    {sheet === 'count' && (() => { const st = stats(); return <Sheet title="Word count" onClose={close}>
+      <div className="sheet-card">{([['Words', st.words], ['Characters', st.chars], ['Characters without spaces', st.noSpaces], ['Paragraphs', st.paragraphs], ['Sentences', st.sentences], ['Reading time', st.minutes + ' min']] as const).map(([label, value]) =>
+        <div className="sheet-row" key={label}><b>{label}</b><span className="sp" /><span className="mid">{typeof value === 'number' ? value.toLocaleString('en-US') : value}</span></div>)}</div>
+      <button className="btn d wide" onClick={close}>Done</button></Sheet> })()}
     {sheet === 'size' && <Choice title="Size" back={() => setSheet('tools')} options={[8, 9, 10, 11, 12, 13, 14, 16].map(n => [String(n), n + ' pt'] as [string, string])} value={String(format.size)} pick={v => { setFormat({ size: Number(v) }); setSheet(null) }} />}
 
     {sheet === 'pictures' && <Sheet title="Pictures" onClose={close} hint="Tap a picture to move, resize or change its layer.">

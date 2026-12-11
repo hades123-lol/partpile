@@ -40,14 +40,25 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['data']) && request.resource.data.data is bytes
         && remaining > 0 && request.resource.data.data.size() == (remaining > 524288 ? 524288 : remaining);
     }
+    function validHf(item) {
+      return item is map && item.keys().hasOnly(['text', 'align', 'dist']) && item.text is string && item.text.size() > 0 && item.text.size() <= 120
+        && item.align in ['left', 'center', 'right']
+        && (!('dist' in item) || (item.dist is number && item.dist >= 0.2 && item.dist <= 1.5));
+    }
     function validPaper(paper) {
-      return paper is map && paper.keys().hasOnly(['font', 'size', 'line', 'after', 'indent', 'margin', 'page', 'orientation', 'numbers'])
+      return paper is map && paper.keys().hasOnly(['font', 'size', 'line', 'after', 'indent', 'margin', 'sides', 'header', 'footer', 'page', 'orientation', 'numbers'])
         && paper.font in ['Times New Roman', 'Arial', 'Georgia', 'Calibri', 'Cambria']
         && paper.size is number && paper.size >= 8 && paper.size <= 16
         && paper.line is number && paper.line >= 1 && paper.line <= 3
         && paper.after is number && paper.after >= 0 && paper.after <= 24
         && paper.indent is bool
         && paper.margin is number && paper.margin >= 0.5 && paper.margin <= 2
+        && (!('sides' in paper) || (paper.sides is map && paper.sides.keys().hasOnly(['t', 'b', 'l', 'r'])
+          && paper.sides.t is number && paper.sides.t >= 0.25 && paper.sides.t <= 3
+          && paper.sides.b is number && paper.sides.b >= 0.25 && paper.sides.b <= 3
+          && paper.sides.l is number && paper.sides.l >= 0.25 && paper.sides.l <= 3
+          && paper.sides.r is number && paper.sides.r >= 0.25 && paper.sides.r <= 3))
+        && (!('header' in paper) || validHf(paper.header)) && (!('footer' in paper) || validHf(paper.footer))
         && paper.page in ['Short', 'A4', 'Legal']
         && paper.orientation in ['portrait', 'landscape']
         && paper.numbers in ['none', 'top-right', 'bottom-center'];
@@ -173,6 +184,12 @@ service cloud.firestore {
         allow update: if (channel == 'comments' || channel == 'defense') && workingMember(id)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved'])
           && request.resource.data.resolved is bool;
+        allow update: if channel == 'chat' && workingMember(id)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+          && request.resource.data.reactions is map
+          && request.resource.data.reactions.diff(resource.data.get('reactions', {})).affectedKeys().hasOnly([request.auth.uid])
+          && (!(request.auth.uid in request.resource.data.reactions)
+            || request.resource.data.reactions[request.auth.uid] in ['heart', 'like', 'haha', 'wow', 'sad', 'angry']);
         allow update: if channel == 'chat' && leader(id)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
           && request.resource.data.pinned is bool;
